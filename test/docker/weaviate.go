@@ -18,8 +18,6 @@ import (
 	"io"
 	"net/netip"
 	"os"
-	"os/exec"
-	"runtime"
 	"strings"
 	"time"
 
@@ -30,10 +28,9 @@ import (
 )
 
 const (
-	Weaviate0      = "weaviate-0"
-	Weaviate1      = "weaviate-1"
-	Weaviate2      = "weaviate-2"
-	SecondWeaviate = "second-weaviate"
+	Weaviate0 = "weaviate-0"
+	Weaviate1 = "weaviate-1"
+	Weaviate2 = "weaviate-2"
 )
 
 func startWeaviate(ctx context.Context,
@@ -45,39 +42,6 @@ func startWeaviate(ctx context.Context,
 	files []testcontainers.ContainerFile,
 	hostGateway, dataVolume bool,
 ) (*DockerContainer, error) {
-	fromDockerFile := testcontainers.FromDockerfile{}
-	if len(weaviateImage) == 0 {
-		path, err := os.Getwd()
-		if err != nil {
-			return nil, err
-		}
-		getContextPath := func(path string) string {
-			if strings.Contains(path, "test/acceptance_with_go_client") {
-				return path[:strings.Index(path, "/test/acceptance_with_go_client")]
-			}
-			if strings.Contains(path, "test/acceptance") {
-				return path[:strings.Index(path, "/test/acceptance")]
-			}
-			return path[:strings.Index(path, "/test/modules")]
-		}
-		targetArch := runtime.GOARCH
-		gitHashBytes, err := exec.Command("git", "rev-parse", "--short", "HEAD").CombinedOutput()
-		if err != nil {
-			return nil, err
-		}
-		gitHash := strings.ReplaceAll(string(gitHashBytes), "\n", "")
-		contextPath := getContextPath(path)
-		fromDockerFile = testcontainers.FromDockerfile{
-			Context:    contextPath,
-			Dockerfile: "Dockerfile",
-			BuildArgs: map[string]*string{
-				"TARGETARCH":   &targetArch,
-				"GIT_REVISION": &gitHash,
-			},
-			PrintBuildLog: true,
-			KeepImage:     false,
-		}
-	}
 	containerName := Weaviate0
 	if hostname != "" {
 		containerName = hostname
@@ -151,10 +115,9 @@ func startWeaviate(ctx context.Context,
 		tmpfs = map[string]string{"/data": ""}
 	}
 	req := testcontainers.ContainerRequest{
-		FromDockerfile: fromDockerFile,
-		Image:          weaviateImage,
-		Hostname:       containerName,
-		Networks:       []string{networkName},
+		Image:    weaviateImage,
+		Hostname: containerName,
+		Networks: []string{networkName},
 		NetworkAliases: map[string][]string{
 			networkName: {containerName},
 		},

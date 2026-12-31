@@ -22,19 +22,16 @@ import (
 
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey"
-	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey/keys"
 	usecasesNamespaces "github.com/weaviate/weaviate/usecases/namespaces"
 )
 
 // seedUser creates one dynamic user through the manager's own apply path.
 func seedUser(t *testing.T, m *Manager, id, namespace string) {
 	t.Helper()
-	_, hash, identifier, err := keys.CreateApiKeyAndHash()
-	require.NoError(t, err)
 	require.NoError(t, m.CreateUser(&cmd.ApplyRequest{SubCommand: mustMarshalJSON(t, cmd.CreateUsersRequest{
 		UserId:         id,
-		SecureHash:     hash,
-		UserIdentifier: identifier,
+		SecureHash:     "hash",
+		UserIdentifier: "identifier-" + id,
 		Namespace:      namespace,
 		CreatedAt:      time.Now(),
 	})}))

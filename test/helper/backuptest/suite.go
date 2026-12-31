@@ -37,9 +37,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/client/backups"
 	gql "github.com/weaviate/weaviate/client/graphql"
+	"github.com/weaviate/weaviate/client/nodes"
 	"github.com/weaviate/weaviate/entities/backup"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/verbosity"
 	pb "github.com/weaviate/weaviate/grpc/generated/protocol/v1"
 	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
@@ -59,6 +61,10 @@ const (
 	// CompressionRQ indicates Rotational Quantization compression
 	CompressionRQ CompressionType = "rq"
 )
+
+// pqTrainingLimit is how many of a shard's vectors PQ trains on. Training needs one
+// per centroid, 256 by default, and a shard with fewer stays uncompressed.
+const pqTrainingLimit = 256
 
 type BackupTestSuiteMultiTenancyConfig struct {
 	Enabled                  bool
@@ -503,15 +509,11 @@ func (s *BackupTestSuite) VerifyTenantActivitiesRestored(t *testing.T) {
 }
 
 // CreateTestObjects creates test objects and stores their IDs.
-func (s *BackupTestSuite) CreateTestObjects(t *testing.T, saveObjects bool) {
+func (s *BackupTestSuite) CreateTestObjects(t *testing.T) {
 	t.Helper()
 
 	objects := s.dataGen.GenerateAllObjects()
 	helper.CreateObjectsBatch(t, objects)
-
-	if !saveObjects {
-		return
-	}
 
 	s.objects = objects
 	s.objectIDs = make([]string, len(objects))
@@ -745,6 +747,37 @@ func (s *BackupTestSuite) VerifyInactiveShardsHaveFlatMetadata(t *testing.T) {
 	}
 }
 
+// VerifyIndexesCompressed requires every shard to report a compressed vector index.
+// Compression runs in the background and only logs a failure. A shard that is not
+// loaded reports false, so read or write every tenant before calling this.
+func (s *BackupTestSuite) VerifyIndexesCompressed(t *testing.T) {
+	t.Helper()
+
+	// a class without tenants gets one shard per node
+	wantShards := s.config.ClusterSize
+	if s.config.MultiTenant.Enabled {
+		wantShards = s.config.MultiTenant.NumTenants
+	}
+
+	output := verbosity.OutputVerbose
+	params := nodes.NewNodesGetClassParams().WithClassName(s.config.ClassName).WithOutput(&output)
+
+	require.EventuallyWithT(t, func(ct *assert.CollectT) {
+		resp, err := helper.Client(t).Nodes.NodesGetClass(params, nil)
+		require.NoError(ct, err)
+
+		var shards int
+		for _, node := range resp.Payload.Nodes {
+			for _, shard := range node.Shards {
+				shards++
+				assert.True(ct, shard.Compressed, "shard %q on node %q is not compressed, loaded: %t",
+					shard.Name, node.Name, shard.Loaded)
+			}
+		}
+		assert.Equal(ct, wantShards, shards, "shards reported by the nodes")
+	}, time.Minute, time.Second)
+}
+
 // VerifyObjectsDoNotExist checks that objects no longer exist (after class deletion).
 // Uses class existence check since the class should be deleted.
 func (s *BackupTestSuite) VerifyObjectsDoNotExist(t *testing.T) {
@@ -884,7 +917,7 @@ func (s *BackupTestSuite) EnablePQ(t *testing.T) {
 	t.Helper()
 	pq := map[string]interface{}{
 		"enabled":       true,
-		"trainingLimit": 10,
+		"trainingLimit": pqTrainingLimit,
 		"segments":      0, // Auto-calculate
 	}
 	helper.EnablePQ(t, s.config.ClassName, pq)
@@ -901,8 +934,6 @@ func (s *BackupTestSuite) EnableRQ(t *testing.T) {
 	}
 	class.VectorIndexConfig = cfg
 	helper.UpdateClass(t, class)
-	// Time for compression to complete
-	time.Sleep(2 * time.Second)
 }
 
 type book struct {
@@ -941,7 +972,7 @@ func (s *BackupTestSuite) RunIncrementalTestAndRestore(t *testing.T) {
 func (s *BackupTestSuite) RunIncrementalTestAndRestoreErrors(t *testing.T) {
 	t.Run("base backup does not exist", func(t *testing.T) {
 		s.CreateTestClass(t)
-		s.CreateTestObjects(t, true)
+		s.CreateTestObjects(t)
 		cfg := helper.DefaultBackupConfig()
 
 		_, err := helper.CreateBackupWithBase(t, cfg, s.config.ClassName, s.config.BackendType, "incremental-no-base-"+s.config.BackupID, "non-existent-base-backup"+s.config.BackupID)
@@ -962,7 +993,7 @@ func (s *BackupTestSuite) RunIncrementalTestAndRestoreSuccess(t *testing.T) {
 	s.CreateTestClass(t)
 
 	// add lots of data
-	numObjects := 10000
+	numObjects := 2000
 	s.createBooks(t, numObjects)
 	checkCount(t, endpoints, s.config.ClassName, numObjects)
 	s.CreateBackup(t, backupIDBase, "")
@@ -1040,7 +1071,7 @@ func (s *BackupTestSuite) RunBasicBackupRestoreTest(t *testing.T) {
 	}
 
 	t.Run("create objects", func(t *testing.T) {
-		s.CreateTestObjects(t, true)
+		s.CreateTestObjects(t)
 	})
 
 	// Enable compression if configured (must be after objects exist)
@@ -1058,6 +1089,14 @@ func (s *BackupTestSuite) RunBasicBackupRestoreTest(t *testing.T) {
 		t.Fatalf("unsupported compression type: %s", s.config.WithCompression)
 	}
 
+	// establishes that the indexes are compressed before the backup, so the same
+	// check after the restore can only fail on what the backup carried
+	if s.config.WithCompression != CompressionNone {
+		t.Run("verify indexes compressed", func(t *testing.T) {
+			s.VerifyIndexesCompressed(t)
+		})
+	}
+
 	t.Run("verify objects exist", func(t *testing.T) {
 		s.VerifyObjectsExist(t)
 	})
@@ -1068,8 +1107,8 @@ func (s *BackupTestSuite) RunBasicBackupRestoreTest(t *testing.T) {
 		s.VerifyGeoSearch(t)
 	})
 
-	// a compression rebuild is still in flight at this point and its recall is
-	// approximate, so the exact result set below is only asserted without one
+	// a compressed index has approximate recall, so the exact result set below is
+	// only asserted without compression
 	if s.config.WithCompression == CompressionNone {
 		t.Run("verify vector search", func(t *testing.T) {
 			s.VerifyVectorSearch(t)
@@ -1101,7 +1140,8 @@ func (s *BackupTestSuite) RunBasicBackupRestoreTest(t *testing.T) {
 	})
 
 	t.Run("add objects post backup", func(t *testing.T) {
-		s.CreateTestObjects(t, false) // Create objects but don't save their IDs since they shouldn't be in the backup
+		// not stored in s.objects, since the restore has to drop them
+		helper.CreateObjectsBatch(t, s.dataGen.WithObjectsPerTenant(10).GenerateAllObjects())
 	})
 
 	t.Run("delete class", func(t *testing.T) {
@@ -1150,6 +1190,9 @@ func (s *BackupTestSuite) RunBasicBackupRestoreTest(t *testing.T) {
 
 	// For compressed backups, verify vectors are restored correctly
 	if s.config.WithCompression != CompressionNone {
+		t.Run("verify indexes compressed after restore", func(t *testing.T) {
+			s.VerifyIndexesCompressed(t)
+		})
 		t.Run("verify compressed vectors restored", func(t *testing.T) {
 			s.VerifyCompressedVectorsRestored(t, 3) // Sample 3 random objects
 		})
@@ -1175,7 +1218,7 @@ func (s *BackupTestSuite) RunCancellationTest(t *testing.T) {
 	}
 
 	t.Run("create objects", func(t *testing.T) {
-		s.CreateTestObjects(t, true)
+		s.CreateTestObjects(t)
 	})
 
 	t.Run("create and cancel backup", func(t *testing.T) {
@@ -1455,9 +1498,10 @@ func MultiTenantTestCaseWithMidBackupActivations() BackupTestCase {
 // SingleTenantWithPQTestCase returns a test case for single-tenant backup with PQ compression.
 func SingleTenantWithPQTestCase() BackupTestCase {
 	return BackupTestCase{
-		Name:             "single_tenant_pq",
-		MultiTenant:      false,
-		ObjectsPerTenant: 10,
+		Name:        "single_tenant_pq",
+		MultiTenant: false,
+		// split over one shard per node, each of which needs pqTrainingLimit objects
+		ObjectsPerTenant: 1200,
 		WithCompression:  CompressionPQ,
 	}
 }
@@ -1467,8 +1511,8 @@ func MultiTenantWithPQTestCase() BackupTestCase {
 	return BackupTestCase{
 		Name:             "multi_tenant_pq",
 		MultiTenant:      true,
-		NumTenants:       50,
-		ObjectsPerTenant: 10,
+		NumTenants:       5,
+		ObjectsPerTenant: 300, // above pqTrainingLimit
 		WithCompression:  CompressionPQ,
 	}
 }

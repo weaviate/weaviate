@@ -12,7 +12,6 @@
 package test
 
 import (
-	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -22,35 +21,14 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	pb "github.com/weaviate/weaviate/grpc/generated/protocol/v1"
-	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 )
 
 func Test_DownloadS3Journey(t *testing.T) {
 	t.Run("happy path with RF 2 download from s3 provider, HOT status", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		defer cancel()
-		t.Log("pre-instance env setup")
-		t.Setenv(envS3AccessKey, s3BackupJourneyAccessKey)
-		t.Setenv(envS3SecretKey, s3BackupJourneySecretKey)
+		useCluster(t)
 
-		compose, err := docker.New().
-			WithOffloadS3("offloading", "us-west-1").
-			WithText2VecModel2Vec().
-			WithWeaviateClusterWithGRPC().
-			Start(ctx)
-		require.Nil(t, err)
-
-		defer func() {
-			if err := compose.Terminate(ctx); err != nil {
-				t.Fatalf("failed to terminate test containers: %s", err.Error())
-			}
-		}()
-
-		helper.SetupClient(compose.GetWeaviate().URI())
-		helper.SetupGRPCClient(t, compose.GetWeaviate().GrpcURI())
-
-		className := "MultiTenantClass"
+		className := "DownloadHotJourney"
 		testClass := models.Class{
 			Class:             className,
 			ReplicationConfig: &models.ReplicationConfig{Factor: 2},
@@ -148,7 +126,7 @@ func Test_DownloadS3Journey(t *testing.T) {
 		})
 
 		t.Run("verify tenant does not exists", func(t *testing.T) {
-			_, err = helper.TenantObject(t, tenantObjects[0].Class, tenantObjects[0].ID, tenantNames[0])
+			_, err := helper.TenantObject(t, tenantObjects[0].Class, tenantObjects[0].ID, tenantNames[0])
 			require.NotNil(t, err)
 		})
 
@@ -185,29 +163,9 @@ func Test_DownloadS3Journey(t *testing.T) {
 	})
 
 	t.Run("happy path with RF 2 download from s3 provider COLD status", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		defer cancel()
-		t.Log("pre-instance env setup")
-		t.Setenv(envS3AccessKey, s3BackupJourneyAccessKey)
-		t.Setenv(envS3SecretKey, s3BackupJourneySecretKey)
+		useCluster(t)
 
-		compose, err := docker.New().
-			WithOffloadS3("offloading", "us-west-1").
-			WithText2VecModel2Vec().
-			WithWeaviateClusterWithGRPC().
-			Start(ctx)
-		require.Nil(t, err)
-
-		defer func() {
-			if err := compose.Terminate(ctx); err != nil {
-				t.Fatalf("failed to terminate test containers: %s", err.Error())
-			}
-		}()
-
-		helper.SetupClient(compose.GetWeaviate().URI())
-		helper.SetupGRPCClient(t, compose.GetWeaviate().GrpcURI())
-
-		className := "MultiTenantClass"
+		className := "DownloadColdJourney"
 		testClass := models.Class{
 			Class:             className,
 			ReplicationConfig: &models.ReplicationConfig{Factor: 2},
@@ -325,7 +283,7 @@ func Test_DownloadS3Journey(t *testing.T) {
 		})
 
 		t.Run("verify tenant does not exists", func(t *testing.T) {
-			_, err = helper.TenantObject(t, tenantObjects[0].Class, tenantObjects[0].ID, tenantNames[0])
+			_, err := helper.TenantObject(t, tenantObjects[0].Class, tenantObjects[0].ID, tenantNames[0])
 			require.NotNil(t, err)
 		})
 

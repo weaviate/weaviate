@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/entities/models"
 	reindexhelpers "github.com/weaviate/weaviate/test/acceptance/helpers/reindex"
+	"github.com/weaviate/weaviate/test/docker"
 )
 
 // Pins weaviate/0-weaviate-issues#231 end-to-end against a real 3-node
@@ -30,12 +31,7 @@ import (
 // RAFT log. The cascade lives in the FSM apply path, so it deterministically
 // re-fires on every node during replay — the rolling-restart phase is the
 // crash-safety axis.
-func TestMultiNode_DeleteRecreateCleansReindexTasks(t *testing.T) {
-	ctx := context.Background()
-	compose, cleanup := start3NodeReindexCluster(ctx, t)
-	defer cleanup()
-	defer dumpContainerLogs(ctx, t, compose)
-
+func testDeleteRecreateCleansReindexTasks(ctx context.Context, t *testing.T, compose *docker.DockerCompose) {
 	const className = "DTMCascadeDelete"
 
 	uri := restURIOf(compose, 1)

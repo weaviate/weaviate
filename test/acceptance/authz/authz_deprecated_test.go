@@ -12,10 +12,7 @@
 package authz
 
 import (
-	"context"
 	"testing"
-
-	"github.com/weaviate/weaviate/test/docker"
 
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/client/authz"
@@ -24,28 +21,11 @@ import (
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 )
 
-func TestDeprecatedEndpoints(t *testing.T) {
-	adminUser := "admin-user"
-	adminKey := "admin-key"
-	clientAuth := helper.CreateAuth(adminKey)
-
+// testDeprecatedEndpoints needs custom-user as both a db and an OIDC user, to
+// assign to the two separately.
+func testDeprecatedEndpoints(t *testing.T, tokenAdmin string) {
+	clientAuth := helper.CreateAuth(tokenAdmin)
 	customUser := "custom-user"
-	customKey := "custom-key"
-
-	ctx := context.Background()
-
-	// enable OIDC to be able to assign to db and oidc separately
-	compose, err := docker.New().
-		WithWeaviate().WithMockOIDC().WithRBAC().WithRbacRoots(adminUser).
-		WithApiKey().WithUserApiKey(customUser, customKey).WithUserApiKey(adminUser, adminKey).
-		Start(ctx)
-	require.NoError(t, err)
-	defer func() {
-		require.NoError(t, compose.Terminate(ctx))
-	}()
-
-	helper.SetupClient(compose.GetWeaviate().URI())
-	defer helper.ResetClient()
 
 	testRoleName := "testRole1"
 	createCollectionsAction := authorization.CreateCollections
@@ -61,9 +41,9 @@ func TestDeprecatedEndpoints(t *testing.T) {
 
 	// assign without usertype should assign to OIDC as well as db user
 	t.Run("assign role to user", func(t *testing.T) {
-		helper.DeleteRole(t, adminKey, testRoleName)
-		helper.CreateRole(t, adminKey, testRole1)
-		defer helper.DeleteRole(t, adminKey, testRoleName)
+		helper.DeleteRole(t, tokenAdmin, testRoleName)
+		helper.CreateRole(t, tokenAdmin, testRole1)
+		defer helper.DeleteRole(t, tokenAdmin, testRoleName)
 
 		_, err := helper.Client(t).Authz.AssignRoleToUser(
 			authz.NewAssignRoleToUserParams().WithID(customUser).WithBody(authz.AssignRoleToUserBody{Roles: []string{testRoleName}}),
@@ -71,25 +51,25 @@ func TestDeprecatedEndpoints(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		RolesDbUser := helper.GetRolesForUser(t, customUser, adminKey, true)
+		RolesDbUser := helper.GetRolesForUser(t, customUser, tokenAdmin, true)
 		require.Len(t, RolesDbUser, 1)
 		require.Equal(t, testRoleName, *RolesDbUser[0].Name)
 	})
 
 	// revoke without usertype should revoke from, OIDC as well as db user
 	t.Run("revoke role from user", func(t *testing.T) {
-		helper.DeleteRole(t, adminKey, testRoleName)
-		helper.CreateRole(t, adminKey, testRole1)
-		defer helper.DeleteRole(t, adminKey, testRoleName)
+		helper.DeleteRole(t, tokenAdmin, testRoleName)
+		helper.CreateRole(t, tokenAdmin, testRole1)
+		defer helper.DeleteRole(t, tokenAdmin, testRoleName)
 
-		helper.AssignRoleToUser(t, adminKey, testRoleName, customUser)
-		helper.AssignRoleToUserOIDC(t, adminKey, testRoleName, customUser)
+		helper.AssignRoleToUser(t, tokenAdmin, testRoleName, customUser)
+		helper.AssignRoleToUserOIDC(t, tokenAdmin, testRoleName, customUser)
 
-		RolesDbUser := helper.GetRolesForUser(t, customUser, adminKey, true)
+		RolesDbUser := helper.GetRolesForUser(t, customUser, tokenAdmin, true)
 		require.Len(t, RolesDbUser, 1)
 		require.Equal(t, testRoleName, *RolesDbUser[0].Name)
 
-		RolesOIDCUser := helper.GetRolesForUserOIDC(t, customUser, adminKey)
+		RolesOIDCUser := helper.GetRolesForUserOIDC(t, customUser, tokenAdmin)
 		require.Len(t, RolesOIDCUser, 1)
 		require.Equal(t, testRoleName, *RolesOIDCUser[0].Name)
 
@@ -101,11 +81,11 @@ func TestDeprecatedEndpoints(t *testing.T) {
 	})
 
 	t.Run("get role for User and user for role", func(t *testing.T) {
-		helper.DeleteRole(t, adminKey, testRoleName)
-		helper.CreateRole(t, adminKey, testRole1)
-		defer helper.DeleteRole(t, adminKey, testRoleName)
+		helper.DeleteRole(t, tokenAdmin, testRoleName)
+		helper.CreateRole(t, tokenAdmin, testRole1)
+		defer helper.DeleteRole(t, tokenAdmin, testRoleName)
 
-		helper.AssignRoleToUser(t, adminKey, testRoleName, customUser)
+		helper.AssignRoleToUser(t, tokenAdmin, testRoleName, customUser)
 
 		resp, err := helper.Client(t).Authz.GetRolesForUserDeprecated(authz.NewGetRolesForUserDeprecatedParams().WithID(customUser), clientAuth)
 		require.NoError(t, err)
@@ -119,7 +99,7 @@ func TestDeprecatedEndpoints(t *testing.T) {
 		require.Equal(t, customUser, res.Payload[0])
 
 		// no duplicates after also assigning to OIDC
-		helper.AssignRoleToUserOIDC(t, adminKey, testRoleName, customUser)
+		helper.AssignRoleToUserOIDC(t, tokenAdmin, testRoleName, customUser)
 		resp, err = helper.Client(t).Authz.GetRolesForUserDeprecated(authz.NewGetRolesForUserDeprecatedParams().WithID(customUser), clientAuth)
 		require.NoError(t, err)
 		require.NotNil(t, resp)
@@ -132,7 +112,7 @@ func TestDeprecatedEndpoints(t *testing.T) {
 		require.Equal(t, customUser, res.Payload[0])
 
 		// remove from DB user, OIDC still has role
-		helper.RevokeRoleFromUser(t, adminKey, testRoleName, customUser)
+		helper.RevokeRoleFromUser(t, tokenAdmin, testRoleName, customUser)
 		resp, err = helper.Client(t).Authz.GetRolesForUserDeprecated(authz.NewGetRolesForUserDeprecatedParams().WithID(customUser), clientAuth)
 		require.NoError(t, err)
 		require.NotNil(t, resp)

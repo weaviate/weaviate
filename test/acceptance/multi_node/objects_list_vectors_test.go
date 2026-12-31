@@ -12,7 +12,6 @@
 package multi_node
 
 import (
-	"context"
 	"fmt"
 	"testing"
 
@@ -22,7 +21,6 @@ import (
 	clschema "github.com/weaviate/weaviate/client/schema"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
-	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 )
 
@@ -34,14 +32,7 @@ import (
 // single-object GETs return them). Queried against every node so at least two
 // of the three exercise the remote path regardless of shard placement.
 func TestObjectsListIncludeVector_MultiNode(t *testing.T) {
-	ctx := context.Background()
-	compose, err := docker.New().
-		With3NodeCluster().
-		Start(ctx)
-	require.NoError(t, err)
-	defer func() {
-		require.NoError(t, compose.Terminate(ctx))
-	}()
+	compose := cluster.Use(t)
 
 	const (
 		className = "ObjectsListIncludeVector"
@@ -51,9 +42,6 @@ func TestObjectsListIncludeVector_MultiNode(t *testing.T) {
 		dimB      = 24
 		count     = 12
 	)
-
-	helper.SetupClient(compose.GetWeaviate().URI())
-	defer helper.ResetClient()
 
 	cls := &models.Class{
 		Class: className,
@@ -74,11 +62,9 @@ func TestObjectsListIncludeVector_MultiNode(t *testing.T) {
 			},
 		},
 	}
-	_, err = helper.Client(t).Schema.SchemaObjectsCreate(
+	_, err := helper.Client(t).Schema.SchemaObjectsCreate(
 		clschema.NewSchemaObjectsCreateParams().WithObjectClass(cls), nil)
 	require.NoError(t, err)
-	defer helper.Client(t).Schema.SchemaObjectsDelete(
-		clschema.NewSchemaObjectsDeleteParams().WithClassName(className), nil)
 
 	mkVec := func(dim, seed int) []float32 {
 		v := make([]float32, dim)

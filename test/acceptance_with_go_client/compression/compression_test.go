@@ -27,6 +27,10 @@ import (
 	"github.com/weaviate/weaviate/test/docker"
 )
 
+// pqTrainingLimit is the number of vectors an async index must exceed before it
+// trains PQ. Training needs at least one vector for each of the 256 centroids.
+const pqTrainingLimit = 299
+
 func TestCompression_AdaptSegments(t *testing.T) {
 	type dimensionTestCase struct {
 		vectors [][]float32
@@ -40,7 +44,7 @@ func TestCompression_AdaptSegments(t *testing.T) {
 
 	ctx := context.Background()
 	className := "Compressed"
-	vectorsCount := 1000
+	vectorsCount := pqTrainingLimit + 1
 
 	dimensionTestCases := []dimensionTestCase{
 		{vectors: randomVecs(vectorsCount, 768)},
@@ -305,7 +309,7 @@ func compressTargetVectorsSync(t *testing.T, client *wvt.Client, class *models.C
 func updateConfigAsync(pq map[string]interface{}) {
 	pq["segments"] = 0
 	pq["centroids"] = 256
-	pq["trainingLimit"] = 999
+	pq["trainingLimit"] = pqTrainingLimit
 }
 
 func updateConfigSync(pq map[string]interface{}) {

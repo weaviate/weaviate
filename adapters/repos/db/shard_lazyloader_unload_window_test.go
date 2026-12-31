@@ -72,21 +72,19 @@ func readUnloadWindow(f *unloadFixture) unloadWindowReads {
 	return reads
 }
 
-// readDuringTheCapture reads the count inline while an unload is parked in its capture, and the reads that wait it out once parked on it.
+// readDuringTheCapture reads the count and node status inline while an unload is parked in its capture, and the dimensions once parked on it.
 func readDuringTheCapture(t *testing.T, f *unloadFixture) unloadWindowReads {
 	t.Helper()
 	release, unloaded := unloadParkedInCapture(t, f)
 	var reads unloadWindowReads
 	readLocalCount(f, &reads)
+	readNodeStatus(f, &reads)
 	var wg sync.WaitGroup
-	for _, read := range []func(*unloadFixture, *unloadWindowReads){readNodeStatus, readDimensions} {
-		wg.Add(1)
-		enterrors.GoWrapper(func() {
-			defer wg.Done()
-			read(f, &reads)
-		}, f.index.logger)
-	}
-	awaitGoroutines(1, parkedOnRWRLock, "(*Index).getLoadedShardCloseLocked", "db.readNodeStatus(")
+	wg.Add(1)
+	enterrors.GoWrapper(func() {
+		defer wg.Done()
+		readDimensions(f, &reads)
+	}, f.index.logger)
 	awaitGoroutines(1, "runtime.Gosched(", "(*LazyLoadShard).loadState(", "db.readDimensions(")
 	release()
 	require.True(t, <-unloaded)
