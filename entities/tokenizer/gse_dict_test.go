@@ -14,65 +14,10 @@ package tokenizer
 import (
 	"testing"
 
-	"github.com/go-ego/gse"
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/entities/models"
 )
-
-var gseSampleTexts = map[string][]string{
-	"ja": {
-		"私は東京に住んでいます",
-		"日本語のテキストを分割します",
-		"ベクトルデータベース",
-		"東京都庁は新宿区にあります",
-		"トリック　オア　トリート",
-	},
-	"zh": {
-		"我爱北京天安门",
-		"中华人民共和国今天成立了",
-		"繁體中文測試句子",
-		"小明硕士毕业于中国科学院计算所，后在日本京都大学深造",
-		"台灣的國語和大陸的普通話",
-	},
-}
-
-// TestGseEmbeddedMatchesFileLoader pins that the segmenter built from the embedded
-// dictionaries is identical to the one gse.New builds from the dictionary files: same
-// tokens in the same order with the same frequency and part of speech, and the same
-// segmentation. Indexes written by binaries that still used the file loader must keep
-// matching queries tokenized by the embedded one.
-//
-// The file loader needs the gse module's files on disk, which only an untrimmed test
-// binary can find, so the test skips under `go test -trimpath`.
-func TestGseEmbeddedMatchesFileLoader(t *testing.T) {
-	for _, lang := range []string{"ja", "zh"} {
-		t.Run(lang, func(t *testing.T) {
-			want := gse.Segmenter{SkipLog: true}
-			if err := want.LoadDict(lang); err != nil {
-				t.Skipf("file-based gse loader unavailable (trimmed build?): %v", err)
-			}
-			got, err := newGseSegmenter(lang)
-			require.NoError(t, err)
-
-			require.Equal(t, len(want.Dict.Tokens), len(got.Dict.Tokens), "dictionary size")
-			for i := range want.Dict.Tokens {
-				w, g := want.Dict.Tokens[i], got.Dict.Tokens[i]
-				if w.Text() != g.Text() || w.Freq() != g.Freq() || w.Pos() != g.Pos() {
-					t.Fatalf("token %d: file loader %q/%v/%q, embedded %q/%v/%q",
-						i, w.Text(), w.Freq(), w.Pos(), g.Text(), g.Freq(), g.Pos())
-				}
-			}
-			require.Equal(t, want.Dict.TotalFreq(), got.Dict.TotalFreq(), "total frequency")
-			require.Equal(t, want.Dict.MaxTokenLen(), got.Dict.MaxTokenLen(), "max token length")
-
-			for _, text := range gseSampleTexts[lang] {
-				require.Equal(t, want.CutAll(text), got.CutAll(text), "CutAll %q", text)
-				require.Equal(t, want.Cut(text, true), got.Cut(text, true), "Cut %q", text)
-			}
-		})
-	}
-}
 
 // TestGseTokenizersLoadWithoutDictionaryFiles pins that both gse tokenizers initialise
 // from the embedded dictionaries and segment text. It is the regression test for

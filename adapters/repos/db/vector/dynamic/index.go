@@ -692,6 +692,15 @@ func (dynamic *dynamic) Compressed() bool {
 	return dynamic.index.Compressed()
 }
 
+// TryCompressed is Compressed without waiting: ok is false while any writer holds or waits for the lock (shutdown, drop, DropTargetVector, config update, PostStartup, upgrade).
+func (dynamic *dynamic) TryCompressed() (compressed, ok bool) {
+	if !dynamic.TryRLock() {
+		return false, false
+	}
+	defer dynamic.RUnlock()
+	return dynamic.index.Compressed(), true
+}
+
 func (dynamic *dynamic) Multivector() bool {
 	dynamic.RLock()
 	defer dynamic.RUnlock()

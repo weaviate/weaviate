@@ -583,11 +583,16 @@ func (s *Shard) drainRefsForDrop() error {
 
 const msgReleasedMoreThanOnce = "shard reference released more than once per acquire"
 
-// shutOrDropped reports shard teardown: drop() cancels shutCtx as its first
-// statement but never sets shut, so both signals must be checked. A nil
-// shutCtx (bare test fixtures) reads as not dropped.
+// shutOrDropped reports shard teardown: drop() never sets shut and cancels
+// shutCtx only after drainRefsForDrop, which sets dropRequested, so both shut
+// and shutCtx are checked. A nil shutCtx (bare test fixtures) reads as not dropped.
 func (s *Shard) shutOrDropped() bool {
 	return s.shut.Load() || (s.shutCtx != nil && s.shutCtx.Err() != nil)
+}
+
+// shutOrDropRequested is shutOrDropped that also reports a drop still draining references; use it for a lock-free read that must not report a shard a drop has started on.
+func (s *Shard) shutOrDropRequested() bool {
+	return s.shut.Load() || s.dropRequested.Load()
 }
 
 // teardownFinished reports that a shutdown has run to completion. shut alone

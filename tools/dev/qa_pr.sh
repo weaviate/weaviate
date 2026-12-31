@@ -326,44 +326,59 @@ ISSUE_NUMBER=$(echo "$ISSUE_URL" | grep -oE '[0-9]+$')
 log "Created issue: $ISSUE_URL (#$ISSUE_NUMBER)"
 
 # ===== Step 3: Add issue to project board #28 and set status to In Progress =====
+# Best effort: the issue is already filed, so dying here would strand it with
+# no suites behind it, and a rerun would file a duplicate. Every failure mode
+# warns and falls through to step 4; the board entry can be added by hand.
 log ""
 log "Step 3: Adding issue to project board #28 and setting status to 'In Progress'"
 
-ISSUE_NODE_ID=$(gh api "repos/$QA_REPO/issues/$ISSUE_NUMBER" --jq '.node_id')
+# The last line prints BOARD_URL; without a board entry the issue itself is
+# the best link we have.
+BOARD_URL="$ISSUE_URL"
 
-ITEM_RESPONSE=$(gh api graphql -f query="
+add_issue_to_board() {
+  local issue_node_id item_response item_id item_db_id
+
+  issue_node_id=$(gh api "repos/$QA_REPO/issues/$ISSUE_NUMBER" --jq '.node_id') || return 1
+
+  item_response=$(gh api graphql -f query="
 mutation {
-  addProjectV2ItemById(input: {projectId: \"$PROJECT_NODE_ID\", contentId: \"$ISSUE_NODE_ID\"}) {
+  addProjectV2ItemById(input: {projectId: \"$PROJECT_NODE_ID\", contentId: \"$issue_node_id\"}) {
     item { id databaseId }
   }
-}")
+}") || return 1
 
-ITEM_ID=$(echo "$ITEM_RESPONSE" | jq -r '.data.addProjectV2ItemById.item.id')
-ITEM_DB_ID=$(echo "$ITEM_RESPONSE" | jq -r '.data.addProjectV2ItemById.item.databaseId')
+  item_id=$(echo "$item_response" | jq -r '.data.addProjectV2ItemById.item.id') || return 1
+  item_db_id=$(echo "$item_response" | jq -r '.data.addProjectV2ItemById.item.databaseId') || return 1
 
-if [[ -z "${ITEM_ID:-}" || "$ITEM_ID" == "null" ]]; then
-  log "ERROR: Failed to add issue to project board (missing 'project' scope?)"
-  log "  Run: gh auth refresh -h github.com -s project"
-  exit 1
-fi
+  if [[ -z "${item_id:-}" || "$item_id" == "null" ]]; then
+    log "  Board rejected the issue (missing 'project' scope? Run: gh auth refresh -h github.com -s project)"
+    return 1
+  fi
 
-# Build the deep-link URL to the issue inside the project board view.
-# The `issue` query param is "<owner>|<repo>|<number>" URL-encoded ('|' -> '%7C').
-QA_OWNER="${QA_REPO%%/*}"
-QA_REPO_NAME="${QA_REPO##*/}"
-BOARD_URL="https://github.com/orgs/${PROJECT_ORG}/projects/${PROJECT_NUMBER}?pane=issue&itemId=${ITEM_DB_ID}&issue=${QA_OWNER}%7C${QA_REPO_NAME}%7C${ISSUE_NUMBER}"
+  # Build the deep-link URL to the issue inside the project board view.
+  # The `issue` query param is "<owner>|<repo>|<number>" URL-encoded ('|' -> '%7C').
+  local qa_owner="${QA_REPO%%/*}"
+  local qa_repo_name="${QA_REPO##*/}"
+  BOARD_URL="https://github.com/orgs/${PROJECT_ORG}/projects/${PROJECT_NUMBER}?pane=issue&itemId=${item_db_id}&issue=${qa_owner}%7C${qa_repo_name}%7C${ISSUE_NUMBER}"
 
-gh api graphql -f query="
+  gh api graphql -f query="
 mutation {
   updateProjectV2ItemFieldValue(input: {
     projectId: \"$PROJECT_NODE_ID\",
-    itemId: \"$ITEM_ID\",
+    itemId: \"$item_id\",
     fieldId: \"$PROJECT_STATUS_FIELD_ID\",
     value: { singleSelectOptionId: \"$PROJECT_IN_PROGRESS_OPTION_ID\" }
   }) { projectV2Item { id } }
-}" >/dev/null
+}" >/dev/null || return 1
 
-log "Added to project board (item ID: $ITEM_ID), status set to 'In Progress'"
+  log "Added to project board (item ID: $item_id), status set to 'In Progress'"
+}
+
+if ! add_issue_to_board; then
+  log "WARNING: could not put issue #$ISSUE_NUMBER on project board #28 or set its status."
+  log "         Starting the suites anyway; fix the board entry by hand: $ISSUE_URL"
+fi
 
 # ===== Step 4: Trigger tests matrix workflow =====
 log ""

@@ -26,35 +26,14 @@ import (
 	"github.com/weaviate/weaviate/cluster/types"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
-	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 )
 
 func Test_DeleteClassS3Journey(t *testing.T) {
 	t.Run("delete class, deleting frozen tenants", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		defer cancel()
+		compose := useCluster(t)
 
-		t.Log("pre-instance env setup")
-		t.Setenv(envS3AccessKey, s3BackupJourneyAccessKey)
-		t.Setenv(envS3SecretKey, s3BackupJourneySecretKey)
-
-		compose, err := docker.New().
-			WithOffloadS3("offloading", "us-west-1").
-			WithText2VecModel2Vec().
-			With3NodeCluster().
-			Start(ctx)
-		require.Nil(t, err)
-
-		defer func() {
-			if err := compose.Terminate(ctx); err != nil {
-				t.Fatalf("failed to terminate test containers: %s", err.Error())
-			}
-		}()
-
-		helper.SetupClient(compose.GetWeaviate().URI())
-
-		className := "MultiTenantClass"
+		className := "DeleteClassJourney"
 		testClass := models.Class{
 			Class:             className,
 			ReplicationConfig: &models.ReplicationConfig{Factor: 2},
@@ -156,7 +135,7 @@ func Test_DeleteClassS3Journey(t *testing.T) {
 		})
 
 		t.Run("verify tenant does not exists", func(t *testing.T) {
-			_, err = helper.TenantObject(t, tenantObjects[0].Class, tenantObjects[0].ID, tenantNames[0])
+			_, err := helper.TenantObject(t, tenantObjects[0].Class, tenantObjects[0].ID, tenantNames[0])
 			require.NotNil(t, err)
 		})
 
@@ -185,7 +164,7 @@ func Test_DeleteClassS3Journey(t *testing.T) {
 			require.Nil(t, err)
 
 			count := 0
-			for obj := range client.ListObjects(ctx, "offloading", minio.ListObjectsOptions{Prefix: strings.ToLower(className)}) {
+			for obj := range client.ListObjects(context.Background(), offloadBucket, minio.ListObjectsOptions{Prefix: strings.ToLower(className)}) {
 				if obj.Key != "" {
 					count++
 					t.Log(obj.Key)
@@ -199,28 +178,9 @@ func Test_DeleteClassS3Journey(t *testing.T) {
 
 func Test_DeleteAndRecreateS3Journey(t *testing.T) {
 	t.Run("create tenant, freeze, delete, re-create", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		defer cancel()
-		t.Log("pre-instance env setup")
-		t.Setenv(envS3AccessKey, s3BackupJourneyAccessKey)
-		t.Setenv(envS3SecretKey, s3BackupJourneySecretKey)
+		useCluster(t)
 
-		compose, err := docker.New().
-			WithOffloadS3("offloading", "us-west-1").
-			WithText2VecModel2Vec().
-			With3NodeCluster().
-			Start(ctx)
-		require.Nil(t, err)
-
-		defer func() {
-			if err := compose.Terminate(ctx); err != nil {
-				t.Fatalf("failed to terminate test containers: %s", err.Error())
-			}
-		}()
-
-		helper.SetupClient(compose.GetWeaviate().URI())
-
-		className := "MultiTenantClass"
+		className := "DeleteAndRecreateJourney"
 		testClass := models.Class{
 			Class:             className,
 			ReplicationConfig: &models.ReplicationConfig{Factor: 2},
@@ -326,7 +286,7 @@ func Test_DeleteAndRecreateS3Journey(t *testing.T) {
 		})
 
 		t.Run("verify tenant does not exists", func(t *testing.T) {
-			_, err = helper.TenantObject(t, tenantObjects[0].Class, tenantObjects[0].ID, tenantNames[0])
+			_, err := helper.TenantObject(t, tenantObjects[0].Class, tenantObjects[0].ID, tenantNames[0])
 			require.NotNil(t, err)
 		})
 

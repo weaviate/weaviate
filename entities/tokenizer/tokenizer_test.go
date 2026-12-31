@@ -51,6 +51,11 @@ func TestTokenizeParallel(t *testing.T) {
 	t.Setenv("ENABLE_TOKENIZER_KAGOME_KR", "true")
 	t.Setenv("ENABLE_TOKENIZER_KAGOME_JA", "true")
 	InitOptionalTokenizers()
+	// /tokenize refuses a tokenizer that is missing from Tokenizations.
+	assert.Subset(t, Tokenizations, []string{
+		models.PropertyTokenizationGse, models.PropertyTokenizationGseCh,
+		models.PropertyTokenizationKagomeKr, models.PropertyTokenizationKagomeJa,
+	})
 
 	n := 1000
 	wg := new(sync.WaitGroup)

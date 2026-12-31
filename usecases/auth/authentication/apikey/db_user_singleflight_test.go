@@ -38,7 +38,7 @@ func TestValidateAndExtractSingleFlightPerKey(t *testing.T) {
 	dynUsers, err := NewDBUser(t.TempDir(), true, log, activeExister{})
 	require.NoError(t, err)
 
-	goodKey, goodHash, goodIdentifier, err := keys.CreateApiKeyAndHash()
+	goodKey, goodHash, goodIdentifier, err := createCheapApiKeyAndHash()
 	require.NoError(t, err)
 	require.NoError(t, dynUsers.CreateUser("bob", goodHash, goodIdentifier, "", "", time.Now(), time.Time{}))
 
@@ -47,7 +47,7 @@ func TestValidateAndExtractSingleFlightPerKey(t *testing.T) {
 
 	// A second, unrelated key. It is not bob's stored key, so on its own it must
 	// fail — and it must not decide the outcome for the real key.
-	otherKey, _, _, err := keys.CreateApiKeyAndHash()
+	otherKey, _, _, err := createCheapApiKeyAndHash()
 	require.NoError(t, err)
 	otherSecret, _, err := keys.DecodeApiKey(otherKey)
 	require.NoError(t, err)

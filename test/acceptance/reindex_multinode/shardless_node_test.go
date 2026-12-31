@@ -13,7 +13,6 @@ package reindex_multinode
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -27,17 +26,11 @@ import (
 	"github.com/weaviate/weaviate/test/docker"
 )
 
-// TestMultiNode_ShardlessNodeBlockmaxFromRAFT pins that per-property blockmax
+// testShardlessNodeBlockmaxFromRAFT pins that per-property blockmax
 // truth is derived from RAFT-consistent state, not node-local shard buckets:
 // with a 1-shard/RF1 class, a shardless node must agree with the shard-holder
 // on both a migrated and an unmigrated property.
-func TestMultiNode_ShardlessNodeBlockmaxFromRAFT(t *testing.T) {
-	ctx := context.Background()
-	// Boot on WAND so change-algorithm has real map→blockmax work to do.
-	compose, cleanup := start3NodeReindexCluster(ctx, t, "USE_INVERTED_SEARCHABLE", "false")
-	defer cleanup()
-	defer dumpContainerLogs(ctx, t, compose)
-
+func testShardlessNodeBlockmaxFromRAFT(t *testing.T, compose *docker.DockerCompose) {
 	className := "ShardlessBlockmax"
 	submitURI := compose.GetWeaviateNode(1).URI()
 
