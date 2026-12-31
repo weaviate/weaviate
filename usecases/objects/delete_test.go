@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/mocks"
 	"github.com/weaviate/weaviate/usecases/config"
@@ -90,6 +91,35 @@ func Test_DeleteObject(t *testing.T) {
 				"the delete must be made with the collection's schema version")
 		})
 	}
+}
+
+func TestDeleteObject_DoesNotPreCheckExistence(t *testing.T) {
+	manager, repo, _, smanager := newDeleteDependency()
+	cls := "MyClass"
+	id := strfmt.UUID("5a1cd361-1e0d-42ae-bd52-ee09cb5f31cc")
+	smanager.GetSchemaResponse = schemaWithClasses(cls)
+	smanager.GetSchemaResponse.Objects.Classes[0].ReplicationConfig = &models.ReplicationConfig{Factor: 1}
+	repo.On("DeleteObject", cls, id, mock.Anything).Return(nil).Once()
+
+	err := manager.DeleteObject(context.Background(), nil, cls, id, nil, "")
+
+	require.NoError(t, err)
+	repo.AssertNotCalled(t, "Exists", cls, id)
+	repo.AssertExpectations(t)
+}
+
+func TestDeleteObject_RepoNotFoundIsPropagated(t *testing.T) {
+	manager, repo, _, smanager := newDeleteDependency()
+	cls := "MyClass"
+	id := strfmt.UUID("5a1cd361-1e0d-42ae-bd52-ee09cb5f31cc")
+	smanager.GetSchemaResponse = schemaWithClasses(cls)
+	repo.On("DeleteObject", cls, id, mock.Anything).Return(NewErrNotFound("object not found")).Once()
+
+	err := manager.DeleteObject(context.Background(), nil, cls, id, nil, "")
+
+	require.ErrorAs(t, err, &ErrNotFound{})
+	require.IsType(t, ErrNotFound{}, err)
+	repo.AssertExpectations(t)
 }
 
 // TestDeleteObject_RbacResolveAlias is to make sure alias is resolved to correct
