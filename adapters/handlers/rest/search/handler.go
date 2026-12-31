@@ -24,6 +24,7 @@ import (
 	"github.com/sirupsen/logrus"
 
 	restCtx "github.com/weaviate/weaviate/adapters/handlers/rest/context"
+	cerrors "github.com/weaviate/weaviate/adapters/handlers/rest/errors"
 	dbinverted "github.com/weaviate/weaviate/adapters/repos/db/inverted"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
 	"github.com/weaviate/weaviate/cluster/schema"
@@ -35,6 +36,7 @@ import (
 	schemaEnt "github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	autherrs "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
+	"github.com/weaviate/weaviate/usecases/namespaces"
 	"github.com/weaviate/weaviate/usecases/objects"
 	"github.com/weaviate/weaviate/usecases/queryadmission"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
@@ -387,10 +389,11 @@ const errClassNotFoundMarker = "could not find class"
 // errors.Is/As. This relies on the wrap chain staying %w/Wrapf (never
 // %v/%s), or the typed matches silently degrade to 500.
 //
-// ORDERING: ErrNoVectorizerModule (422), ErrModulePrecondition (422),
-// ErrSourceObjectNotFound (400), ErrSourceObjectNoVector (422) and
-// ErrDirtyReadOfDeletedObject (400) must come before ErrQueryVectorization
-// (500), because each one arrives wrapped inside it.
+// ORDERING: a suspended or deleting namespace (422), ErrNoVectorizerModule
+// (422), ErrModulePrecondition (422), ErrSourceObjectNotFound (400),
+// ErrSourceObjectNoVector (422) and ErrDirtyReadOfDeletedObject (400) must
+// come before ErrQueryVectorization (500), because each one arrives wrapped
+// inside it.
 func statusFromError(err error) *APIError {
 	var forbidden autherrs.Forbidden
 	if errors.As(err, &forbidden) {
@@ -426,6 +429,12 @@ func statusFromError(err error) *APIError {
 		return &APIError{Status: http.StatusUnprocessableEntity, Err: err}
 	case errors.Is(err, errCollectionNotFound):
 		return &APIError{Status: http.StatusNotFound, Err: err}
+	case errors.Is(err, namespaces.ErrNamespaceGone):
+		// NamespaceErrRendersUnprocessable below matches this error too, and
+		// would answer 422
+		return &APIError{Status: http.StatusNotFound, Err: err}
+	case cerrors.NamespaceErrRendersUnprocessable(err):
+		return &APIError{Status: http.StatusUnprocessableEntity, Err: err}
 	case errors.As(err, &noVectorizer):
 		// must stay above ErrQueryVectorization (see func doc)
 		return &APIError{Status: http.StatusUnprocessableEntity, Err: err}

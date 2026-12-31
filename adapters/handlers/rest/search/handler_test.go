@@ -48,6 +48,7 @@ import (
 	autherrs "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/mocks"
 	"github.com/weaviate/weaviate/usecases/fakes"
+	"github.com/weaviate/weaviate/usecases/namespaces"
 	"github.com/weaviate/weaviate/usecases/objects"
 	"github.com/weaviate/weaviate/usecases/queryadmission"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
@@ -913,6 +914,22 @@ func TestStatusFromErrorMessages(t *testing.T) {
 		{
 			name:       "tenant not found keeps the full chain",
 			err:        wrap(fmt.Errorf("%w: tenant \"t1\"", enterrors.ErrTenantNotFound)),
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:       "suspended namespace is a 422",
+			err:        wrap(namespaces.ErrNamespaceSuspended),
+			wantStatus: http.StatusUnprocessableEntity,
+		},
+		{
+			// a near-object source read refused by its shard arrives in this wrap
+			name:       "deleting namespace inside the vectorization error is a 422",
+			err:        wrap(enterrors.NewErrQueryVectorization(namespaces.ErrNamespaceDeleting)),
+			wantStatus: http.StatusUnprocessableEntity,
+		},
+		{
+			name:       "missing namespace is a 404",
+			err:        wrap(namespaces.ErrNamespaceGone),
 			wantStatus: http.StatusNotFound,
 		},
 		{

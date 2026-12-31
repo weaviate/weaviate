@@ -83,16 +83,17 @@ func (h *Handler) validateWherePath(p *filters.Path, class *models.Class, getCla
 				name, target, prop.DataType)
 		}
 
-		// a denial stays 403; a declared target that is missing is a schema
-		// race, so a bad request, not a 404 for a collection the caller never
-		// asked for
+		// A denial stays 403 and a suspended or deleting namespace stays 422.
+		// A declared target that is missing is a schema race, so it is a bad
+		// request, not a 404 for a collection the caller never asked for.
 		next, err := getClass(target)
 		if err != nil {
 			apiErr := statusFromError(err)
-			if apiErr.Status != http.StatusForbidden {
-				apiErr = &APIError{Status: http.StatusBadRequest, Err: err}
+			switch apiErr.Status {
+			case http.StatusForbidden, http.StatusUnprocessableEntity:
+				return nil, apiErr
 			}
-			return nil, apiErr
+			return nil, &APIError{Status: http.StatusBadRequest, Err: err}
 		}
 		class, p = next, p.Child
 	}
