@@ -444,11 +444,11 @@ func (s *lazySegment) computeNetAdditions(exists existsOnLowerSegmentsFn) (int, 
 	return s.segment.computeNetAdditions(exists)
 }
 
-func (s *lazySegment) setCountNetAdditions(count int) error {
+func (s *lazySegment) setCountNetAdditions(count int, countErr error) error {
 	if err := s.load(); err != nil {
 		return fmt.Errorf("lazySegment::setCountNetAdditions: %w", err)
 	}
-	return s.segment.setCountNetAdditions(count)
+	return s.segment.setCountNetAdditions(count, countErr)
 }
 
 func (s *lazySegment) indexContainsKey(key []byte) (bool, error) {

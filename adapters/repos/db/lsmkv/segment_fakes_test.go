@@ -415,7 +415,7 @@ func (s *fakeSegment) computeNetAdditions(existsOnLowerSegmentsFn) (int, error) 
 	panic("not implemented")
 }
 
-func (s *fakeSegment) setCountNetAdditions(int) error {
+func (s *fakeSegment) setCountNetAdditions(int, error) error {
 	panic("not implemented")
 }
 

@@ -40,6 +40,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringsetrange"
 	"github.com/weaviate/weaviate/entities/concurrency"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/inverted"
 	"github.com/weaviate/weaviate/entities/lsmkv"
@@ -671,10 +672,14 @@ func verifyFileInfo(t *testing.T, path string, oldEntries []string, segmentInfo 
 
 // A flush that cannot look up a key in the segments below must not save a
 // count that takes an update as a new object: Count is exact or fails, also
-// after a compaction, a cleanup or a reload.
+// after a compaction, a cleanup or a reload. The cheaper counts keep working
+// with an upper bound. Compaction leaves the segment out until it can count it,
+// and cleanup waits.
 func TestFlushedNetCountWithALookupError(t *testing.T) {
 	logger, _ := test.NewNullLogger()
 	ctx := context.Background()
+	// key-a and key-b, which the flush that cannot count adds
+	const want = 2
 
 	compact := func(t *testing.T, b *Bucket) {
 		compacted, err := b.disk.compactOnce(ctx)
@@ -682,12 +687,38 @@ func TestFlushedNetCountWithALookupError(t *testing.T) {
 		require.True(t, compacted)
 		count, err := b.Count(ctx)
 		require.NoError(t, err)
-		require.Equal(t, 1, count)
+		require.Equal(t, want, count)
 	}
 	cleanup := func(t *testing.T, b *Bucket) bool {
 		cleaned, err := b.disk.segmentCleaner.cleanupOnce(func() bool { return false })
 		require.NoError(t, err)
 		return cleaned
+	}
+	compactWhileLookupsFail := func(t *testing.T, b *Bucket) {
+		restore := failLookups(b)
+		compacted, err := b.disk.compactOnce(ctx)
+		restore()
+		require.NoError(t, err)
+		require.False(t, compacted)
+	}
+	healed := func(t *testing.T, b *Bucket) {
+		b.disk.healCounts(nil)
+		count, err := b.Count(ctx)
+		require.NoError(t, err)
+		require.Equal(t, want, count)
+		require.EqualValues(t, want, diskObjectCount(t, b.dir))
+	}
+	cleanupBelow := func(t *testing.T, b *Bucket) {
+		// a level-1 bottom segment, so compaction pairs the two above it
+		require.NoError(t, b.Put([]byte("key-a"), []byte("value-0")))
+		require.NoError(t, b.FlushAndSwitch())
+		compacted, err := b.disk.compactOnce(ctx)
+		require.NoError(t, err)
+		require.True(t, compacted)
+
+		require.NoError(t, b.Put([]byte("key-a"), []byte("value-1")))
+		require.NoError(t, b.FlushAndSwitch())
+		require.True(t, cleanup(t, b))
 	}
 
 	journeys := []struct {
@@ -698,37 +729,104 @@ func TestFlushedNetCountWithALookupError(t *testing.T) {
 	}{
 		{name: "reload"},
 		{
+			// left out for a while, so the pair is not merged in vain
 			name: "compaction while lookups fail",
 			after: func(t *testing.T, b *Bucket) {
-				defer failLookups(b)()
-				_, _ = b.disk.compactOnce(ctx)
+				compactWhileLookupsFail(t, b)
+				compacted, err := b.disk.compactOnce(ctx)
+				require.NoError(t, err)
+				require.False(t, compacted)
+			},
+		},
+		{
+			name: "compaction once lookups work again",
+			after: func(t *testing.T, b *Bucket) {
+				compactWhileLookupsFail(t, b)
+				b.disk.countRetryAt.Store(0) // as after countRetryInterval
+				compact(t, b)
 			},
 		},
 		{name: "compaction", after: compact},
 		{
+			name: "compaction of newer segments while lookups fail",
+			after: func(t *testing.T, b *Bucket) {
+				require.NoError(t, b.Put([]byte("key-a"), []byte("value-3")))
+				require.NoError(t, b.FlushAndSwitch())
+				require.NoError(t, b.Put([]byte("key-b"), []byte("value-2")))
+				require.NoError(t, b.FlushAndSwitch())
+				defer failLookups(b)()
+				compacted, err := b.disk.compactOnce(ctx)
+				require.NoError(t, err)
+				require.True(t, compacted)
+				// rather than kept at the level of the segment left out
+				require.Equal(t, uint16(1), b.disk.segments[len(b.disk.segments)-1].getLevel())
+			},
+		},
+		{name: "heal", after: healed},
+		{
+			name: "heal while lookups fail",
+			after: func(t *testing.T, b *Bucket) {
+				restore := failLookups(b)
+				for _, delay := range []time.Duration{countRetryInterval, 2 * countRetryInterval} {
+					b.disk.countRetryAt.Store(0)
+					b.disk.healCounts(nil)
+					require.Equal(t, delay, time.Duration(b.disk.countRetryDelay.Load()))
+				}
+				restore()
+				b.disk.healCounts(nil) // not before the delay
+				_, err := b.Count(ctx)
+				require.ErrorIs(t, err, errCountUnknown)
+				b.disk.countRetryAt.Store(0)
+				b.disk.healCounts(func() bool { return true })
+				_, err = b.Count(ctx)
+				require.ErrorIs(t, err, errCountUnknown)
+				b.disk.countRetryAt.Store(0)
+				healed(t, b)
+				require.Zero(t, b.disk.countRetryDelay.Load())
+			},
+		},
+		{
+			// as for a flush while a cleanup runs, which raises the reach past it
+			name:   "heal within the cleanup reach",
+			opts:   []BucketOption{WithSegmentsCleanupInterval(time.Second)},
+			before: cleanupBelow,
+			after: func(t *testing.T, b *Bucket) {
+				require.NoError(t, b.disk.extendCleanupReach(b.disk.segments[len(b.disk.segments)-1].getPath()))
+				healed(t, b)
+			},
+		},
+		{
+			name: "cleanup once the count healed",
+			opts: []BucketOption{WithSegmentsCleanupInterval(time.Second)},
+			after: func(t *testing.T, b *Bucket) {
+				require.False(t, cleanup(t, b))
+				b.disk.healCounts(nil)
+				require.True(t, cleanup(t, b))
+			},
+		},
+		{
 			// a cleanup can drop the row below that the count looks for again
 			name:  "cleanup",
 			opts:  []BucketOption{WithSegmentsCleanupInterval(time.Second)},
-			after: func(t *testing.T, b *Bucket) { cleanup(t, b) },
+			after: func(t *testing.T, b *Bucket) { require.False(t, cleanup(t, b)) },
+		},
+		{
+			name: "cleanup once a compaction counted",
+			opts: []BucketOption{WithSegmentsCleanupInterval(time.Second)},
+			after: func(t *testing.T, b *Bucket) {
+				compact(t, b)
+				require.NoError(t, b.Put([]byte("key-a"), []byte("value-3")))
+				require.NoError(t, b.FlushAndSwitch())
+				require.True(t, cleanup(t, b))
+			},
 		},
 		{
 			// the unknown segment merges with one that superseded a row cleanup
 			// dropped below them
-			name: "compaction after a cleanup",
-			opts: []BucketOption{WithSegmentsCleanupInterval(time.Second)},
-			before: func(t *testing.T, b *Bucket) {
-				// a level-1 bottom segment, so compaction pairs the two above it
-				require.NoError(t, b.Put([]byte("key-a"), []byte("value-0")))
-				require.NoError(t, b.FlushAndSwitch())
-				compacted, err := b.disk.compactOnce(ctx)
-				require.NoError(t, err)
-				require.True(t, compacted)
-
-				require.NoError(t, b.Put([]byte("key-a"), []byte("value-1")))
-				require.NoError(t, b.FlushAndSwitch())
-				require.True(t, cleanup(t, b))
-			},
-			after: compact,
+			name:   "compaction after a cleanup",
+			opts:   []BucketOption{WithSegmentsCleanupInterval(time.Second)},
+			before: cleanupBelow,
+			after:  compact,
 		},
 	}
 
@@ -750,7 +848,12 @@ func TestFlushedNetCountWithALookupError(t *testing.T) {
 					requireExactOrFails := func(b *Bucket) {
 						t.Helper()
 						if count, err := b.Count(ctx); err == nil {
-							require.Equal(t, 1, count)
+							require.Equal(t, want, count)
+						}
+						for _, upperBound := range []func() (int, error){b.CountAsync, b.CountApproximate, b.CountUpperBound} {
+							count, err := upperBound()
+							require.NoError(t, err)
+							require.GreaterOrEqual(t, count, want)
 						}
 					}
 
@@ -761,6 +864,7 @@ func TestFlushedNetCountWithALookupError(t *testing.T) {
 						j.before(t, b)
 					}
 					require.NoError(t, b.Put([]byte("key-a"), []byte("value-2")))
+					require.NoError(t, b.Put([]byte("key-b"), []byte("value")))
 					restore := failLookups(b)
 					require.NoError(t, b.FlushAndSwitch())
 					restore()
@@ -776,7 +880,7 @@ func TestFlushedNetCountWithALookupError(t *testing.T) {
 					defer b.Shutdown(ctx)
 					count, err := b.Count(ctx)
 					require.NoError(t, err)
-					require.Equal(t, 1, count)
+					require.Equal(t, want, count)
 				})
 			}
 		}
@@ -828,6 +932,33 @@ func TestCountOfSegmentsACleanupShifted(t *testing.T) {
 		flush(t, b)
 	}
 	reachPath := func(b *Bucket) string { return filepath.Join(b.dir, cleanupReachFileName) }
+	// compactedBelow compacts key-a and key-b into the bottom segment, with
+	// key-c above it, and keeps the compaction's left ID and new segment
+	var leftID, merged string
+	compactedBelow := func(t *testing.T, b *Bucket) {
+		put(t, b, "key-a", "value")
+		flush(t, b)
+		put(t, b, "key-b", "value")
+		flush(t, b)
+		leftID = segmentID(b.disk.segments[0].getPath())
+		compact(t, b)
+		merged = strings.TrimSuffix(b.disk.segments[0].getPath(), ".db")
+		put(t, b, "key-c", "value")
+		flush(t, b)
+	}
+	// interruptSwitch gives the files of the compacted segment the names they
+	// have while the switch of its compaction is under way
+	interruptSwitch := func(exts ...string) func(t *testing.T, b *Bucket) {
+		return func(t *testing.T, b *Bucket) {
+			id := segmentID(merged)
+			tmp := strings.Replace(merged, "segment-"+id, "segment-"+leftID+"_"+id, 1)
+			for _, ext := range exts {
+				if err := os.Rename(merged+ext, tmp+ext+".tmp"); err != nil {
+					require.ErrorIs(t, err, os.ErrNotExist)
+				}
+			}
+		}
+	}
 
 	tests := []struct {
 		name  string
@@ -835,7 +966,10 @@ func TestCountOfSegmentsACleanupShifted(t *testing.T) {
 		// lost is the position of the segment whose count is lost, -1 for none
 		lost  int
 		after func(t *testing.T, b *Bucket)
-		want  int
+		// interrupt runs after the shutdown
+		interrupt func(t *testing.T, b *Bucket)
+		want      int
+		opts      []BucketOption
 	}{
 		{name: "newest segment", write: cleanedBelow, lost: 1, want: 1},
 		{name: "cleaned segment", write: cleanedBelow, lost: 0, want: 1},
@@ -884,6 +1018,32 @@ func TestCountOfSegmentsACleanupShifted(t *testing.T) {
 			},
 		},
 		{
+			// a load adopts the compacted segment and the files computed with it
+			name: "compaction switch interrupted before the segment rename", write: compactedBelow, lost: -1, want: 3,
+			interrupt: interruptSwitch(".db", ".cna", ".metadata", ".bloom"),
+		},
+		{
+			name: "compaction switch interrupted after the segment rename", write: compactedBelow, lost: -1, want: 3,
+			interrupt: interruptSwitch(".cna", ".metadata", ".bloom"),
+		},
+		{
+			// an attempt at another level left files, which are not the segment's
+			name: "compaction switch interrupted with files of another attempt", write: compactedBelow, lost: -1, want: 3,
+			opts: []BucketOption{WithWriteSegmentInfoIntoFileName(true)},
+			interrupt: func(t *testing.T, b *Bucket) {
+				interruptSwitch(".cna", ".metadata", ".bloom")(t, b)
+				id := segmentID(merged)
+				tmp := strings.Replace(merged, "segment-"+id, "segment-"+leftID+"_"+id, 1)
+				stale := regexp.MustCompile(`\.l\d+\.`).ReplaceAllString(tmp, ".l9.")
+				require.NotEqual(t, tmp, stale)
+				for _, ext := range []string{".cna", ".metadata"} {
+					if data, err := os.ReadFile(tmp + ext + ".tmp"); err == nil {
+						require.NoError(t, os.WriteFile(stale+ext+".tmp", data, 0o600))
+					}
+				}
+			},
+		},
+		{
 			name: "segment above the reach counts alone",
 			write: func(t *testing.T, b *Bucket) {
 				cleanedBelow(t, b)
@@ -901,9 +1061,11 @@ func TestCountOfSegmentsACleanupShifted(t *testing.T) {
 					open := func() *Bucket {
 						b, err := NewBucketCreator().NewBucket(ctx, dir, "", logger, nil,
 							cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
-							WithCalcCountNetAdditions(true), WithStrategy(StrategyReplace),
-							WithWriteMetadata(writeMetadata), WithLazySegmentLoading(lazy),
-							WithSegmentsCleanupInterval(time.Second), WithMinWalThreshold(0))
+							append([]BucketOption{
+								WithCalcCountNetAdditions(true), WithStrategy(StrategyReplace),
+								WithWriteMetadata(writeMetadata), WithLazySegmentLoading(lazy),
+								WithSegmentsCleanupInterval(time.Second), WithMinWalThreshold(0),
+							}, tt.opts...)...)
 						require.NoError(t, err)
 						return b
 					}
@@ -918,6 +1080,9 @@ func TestCountOfSegmentsACleanupShifted(t *testing.T) {
 						tt.after(t, b)
 					}
 					require.NoError(t, b.Shutdown(ctx))
+					if tt.interrupt != nil {
+						tt.interrupt(t, b)
+					}
 
 					// a lost or corrupt sidecar sends the load to compute the count again
 					for _, ext := range []string{".cna", ".metadata", ".bloom"} {
@@ -934,15 +1099,203 @@ func TestCountOfSegmentsACleanupShifted(t *testing.T) {
 					count, err := b.Count(ctx)
 					require.NoError(t, err)
 					require.Equal(t, tt.want, count)
+					require.EqualValues(t, tt.want, diskObjectCount(t, dir))
 
 					recounted := slices.ContainsFunc(hook.AllEntries(), func(e *logrus.Entry) bool {
 						return e.Data["action"] == "lsm_recount_shifted"
 					})
 					require.Equal(t, lost != "", recounted)
+
+					if lost != "" {
+						// as a recount that could not look up a key leaves it
+						pos := slices.IndexFunc(b.disk.segments, func(s Segment) bool { return s.getPath() == lost+".db" })
+						require.NoError(t, b.disk.segments[pos].setCountNetAdditions(count+1,
+							fmt.Errorf("%w: %w", errCountShifted, errCountUnknown)))
+						_, err := b.Count(ctx)
+						require.ErrorIs(t, err, errCountUnknown)
+						b.disk.healCounts(nil)
+						count, err := b.Count(ctx)
+						require.NoError(t, err)
+						require.Equal(t, tt.want, count)
+					}
 				})
 			}
 		}
 	}
+}
+
+// A load whose context is done does not start a recount, as one that stops
+// midway keeps nothing, see recountShiftedSegments.
+func TestRecountOfShiftedSegmentsStartsOnlyOnALiveLoad(t *testing.T) {
+	ctx := context.Background()
+	logger, hook := test.NewNullLogger()
+	dir := t.TempDir()
+	open := func(ctx context.Context) (*Bucket, error) {
+		return NewBucketCreator().NewBucket(ctx, dir, "", logger, nil,
+			cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
+			WithCalcCountNetAdditions(true), WithStrategy(StrategyReplace),
+			WithSegmentsCleanupInterval(time.Second), WithMinWalThreshold(0))
+	}
+	recounted := func() bool {
+		return slices.ContainsFunc(hook.AllEntries(), func(e *logrus.Entry) bool {
+			return e.Data["action"] == "lsm_recount_shifted"
+		})
+	}
+
+	b, err := open(ctx)
+	require.NoError(t, err)
+	for _, value := range []string{"value", "value-2"} {
+		require.NoError(t, b.Put([]byte("key-a"), []byte(value)))
+		require.NoError(t, b.FlushAndSwitch())
+	}
+	cleaned, err := b.disk.segmentCleaner.cleanupOnce(func() bool { return false })
+	require.NoError(t, err)
+	require.True(t, cleaned)
+	newest := strings.TrimSuffix(b.disk.segments[1].getPath(), ".db")
+	require.NoError(t, b.Shutdown(ctx))
+	require.NoError(t, os.Remove(newest+".cna"))
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	hook.Reset()
+	_, err = open(cancelled)
+	require.ErrorIs(t, err, context.Canceled)
+	require.False(t, recounted())
+
+	b, err = open(ctx)
+	require.NoError(t, err)
+	defer b.Shutdown(ctx)
+	count, err := b.Count(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	require.True(t, recounted())
+}
+
+func TestCountWhileACountHeals(t *testing.T) {
+	ctx := context.Background()
+	logger, _ := test.NewNullLogger()
+	b, err := NewBucketCreator().NewBucket(ctx, t.TempDir(), "", logger, nil,
+		cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
+		WithCalcCountNetAdditions(true), WithStrategy(StrategyReplace))
+	require.NoError(t, err)
+	defer b.Shutdown(ctx)
+	require.NoError(t, b.Put([]byte("key-a"), []byte("value")))
+	require.NoError(t, b.FlushAndSwitch())
+	require.NoError(t, b.Put([]byte("key-b"), []byte("value")))
+	restore := failLookups(b)
+	require.NoError(t, b.FlushAndSwitch())
+	restore()
+
+	done := make(chan struct{})
+	counted := make(chan struct{})
+	enterrors.GoWrapper(func() {
+		defer close(counted)
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				b.Count(ctx)
+			}
+		}
+	}, logger)
+	b.disk.healCounts(nil)
+	close(done)
+	<-counted
+
+	count, err := b.Count(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 2, count)
+}
+
+// A lazy segment counts itself when it first loads, against the segments below
+// it at load. A compaction below it moves those, so it must load before.
+func TestLazyCountAfterACompactionBelow(t *testing.T) {
+	ctx := context.Background()
+	logger, _ := test.NewNullLogger()
+	dir := t.TempDir()
+	open := func(lazy bool) *Bucket {
+		b, err := NewBucketCreator().NewBucket(ctx, dir, "", logger, nil,
+			cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
+			WithCalcCountNetAdditions(true), WithStrategy(StrategyReplace), WithMinWalThreshold(0),
+			WithLazySegmentLoading(lazy), WithWriteSegmentInfoIntoFileName(true))
+		require.NoError(t, err)
+		return b
+	}
+	b := open(false)
+	for _, key := range []string{"key-a", "key-b", "key-c"} {
+		require.NoError(t, b.Put([]byte(key), []byte("value")))
+		require.NoError(t, b.FlushAndSwitch())
+	}
+	top := strings.TrimSuffix(b.disk.segments[2].getPath(), ".db")
+	require.NoError(t, b.Shutdown(ctx))
+	require.NoError(t, os.Remove(top+".cna"))
+
+	b = open(true)
+	compacted, err := b.disk.compactOnce(ctx)
+	require.NoError(t, err)
+	require.True(t, compacted)
+
+	counted := make(chan error, 1)
+	enterrors.GoWrapper(func() {
+		count, err := b.Count(ctx)
+		if err == nil && count != 3 {
+			err = fmt.Errorf("count %d, want 3", count)
+		}
+		counted <- err
+	}, logger)
+	select {
+	case err := <-counted:
+		require.NoError(t, err)
+		require.NoError(t, b.Shutdown(ctx))
+	case <-time.After(5 * time.Second):
+		// no Shutdown, which would wait for the refs of the stuck view
+		t.Fatal("Count hangs: the lazy segment looks itself up while it loads")
+	}
+}
+
+// diskObjectCount sums the count files as shardusage.CalculateUnloadedObjectsMetrics
+// does for a shard that is not loaded.
+func diskObjectCount(t *testing.T, dir string) int64 {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	var total int64
+	for _, e := range entries {
+		read := ReadObjectCountFromMetadataFile
+		switch {
+		case strings.HasSuffix(e.Name(), CountNetAdditionsFileSuffix):
+			read = ReadCountNetAdditionsFile
+		case !strings.HasSuffix(e.Name(), MetadataFileSuffix):
+			continue
+		}
+		n, err := read(filepath.Join(dir, e.Name()))
+		require.NoError(t, err)
+		total += n
+	}
+	return total
+}
+
+// TestDiskCountOfASegmentWhoseCountIsUnknown pins a gap: a segment whose count
+// stays unknown until the shard unloads has no count file, so the count of the
+// unloaded shard leaves out its objects. Before, it kept the upper bound.
+func TestDiskCountOfASegmentWhoseCountIsUnknown(t *testing.T) {
+	ctx := context.Background()
+	logger, _ := test.NewNullLogger()
+	dir := t.TempDir()
+	b, err := NewBucketCreator().NewBucket(ctx, dir, "", logger, nil,
+		cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
+		WithCalcCountNetAdditions(true), WithStrategy(StrategyReplace))
+	require.NoError(t, err)
+	require.NoError(t, b.Put([]byte("key-a"), []byte("value")))
+	require.NoError(t, b.FlushAndSwitch())
+	require.NoError(t, b.Put([]byte("key-b"), []byte("value")))
+	failLookups(b)
+	require.NoError(t, b.FlushAndSwitch())
+	b.disk.healCounts(nil)
+	require.NoError(t, b.Shutdown(ctx))
+
+	require.GreaterOrEqual(t, diskObjectCount(t, dir), int64(2))
 }
 
 // failLookups makes every lookup in b's segments fail until the returned

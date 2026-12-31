@@ -1829,9 +1829,11 @@ func (b *Bucket) countFromCV(ctx context.Context, view BucketConsistentView) (in
 // CountAsync ignores the current memtable, that makes it async because it only
 // reflects what has been already flushed. This in turn makes it very cheap to
 // call, so it can be used for observability purposes where eventual
-// consistency on the count is fine, but a large cost is not.
+// consistency on the count is fine, but a large cost is not. Like
+// CountApproximate and CountUpperBound it takes the upper bound of an unknown
+// segment count, on which only Count fails.
 func (b *Bucket) CountAsync() (int, error) {
-	return b.disk.count()
+	return b.disk.countUpperBound()
 }
 
 // CountApproximate is a cheap O(#segments) alternative to Count. It can drift
@@ -1844,7 +1846,7 @@ func (b *Bucket) CountApproximate() (int, error) {
 	view := b.GetConsistentView()
 	defer view.ReleaseView()
 
-	count, err := b.disk.countWithSegmentList(view.Disk)
+	count, err := b.disk.countUpperBoundWithSegmentList(view.Disk)
 	if err != nil {
 		return 0, err
 	}
@@ -1869,7 +1871,7 @@ func (b *Bucket) CountUpperBound() (int, error) {
 	view := b.GetConsistentView()
 	defer view.ReleaseView()
 
-	count, err := b.disk.countWithSegmentList(view.Disk)
+	count, err := b.disk.countUpperBoundWithSegmentList(view.Disk)
 	if err != nil {
 		return 0, err
 	}

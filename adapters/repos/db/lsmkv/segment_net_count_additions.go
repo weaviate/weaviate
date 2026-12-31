@@ -60,17 +60,46 @@ var netAdditionsBufferPool = sync.Pool{
 	},
 }
 
-// computeNetAdditions fails if exists cannot answer for any key.
+// errCountUnknown is the error of a count that could not be computed. The count
+// returned with it is an upper bound: a key that could not be looked up counts
+// as new. Only the exact Count fails on it.
+var errCountUnknown = errors.New("object count unknown")
+
+// errCountAborted is the error of a count that exists stopped, see abortable.
+var errCountAborted = errors.New("object count aborted")
+
+// abortable makes exists fail with errCountAborted once abort turns true,
+// sampled every 128 lookups.
+func abortable(exists existsOnLowerSegmentsFn, abort func() bool) existsOnLowerSegmentsFn {
+	if abort == nil {
+		return exists
+	}
+	n := 0
+	return func(key []byte) (bool, error) {
+		if n++; n%128 == 1 && abort() {
+			return false, errCountAborted
+		}
+		return exists(key)
+	}
+}
+
+// computeNetAdditions fails with errCountUnknown if exists cannot answer for
+// any key, and stops with errCountAborted.
 func (s *segment) computeNetAdditions(exists existsOnLowerSegmentsFn) (int, error) {
 	var lookupErr error
 	unanswered := 0
 	countNet := 0
+	var extr *bufferedKeyAndTombstoneExtractor
 	cb := func(key []byte, tombstone bool) {
 		existedOnPrior, err := exists(key)
+		if errors.Is(err, errCountAborted) {
+			extr.stopped = true
+			return
+		}
 		if err != nil {
 			lookupErr = err
 			unanswered++
-			return
+			existedOnPrior = false
 		}
 
 		if tombstone && existedOnPrior {
@@ -88,13 +117,16 @@ func (s *segment) computeNetAdditions(exists existsOnLowerSegmentsFn) (int, erro
 	buf := netAdditionsBufferPool.Get().(*[]byte)
 	defer netAdditionsBufferPool.Put(buf)
 
-	extr := newBufferedKeyAndTombstoneExtractor(s.contents, s.dataStartPos,
+	extr = newBufferedKeyAndTombstoneExtractor(s.contents, s.dataStartPos,
 		s.dataEndPos, *buf, s.secondaryIndexCount, cb)
 	extr.do()
+	if extr.stopped {
+		return 0, fmt.Errorf("count %s: %w", s.path, errCountAborted)
+	}
 
 	if lookupErr != nil {
-		return 0, fmt.Errorf("%d keys could not be looked up in the lower segments, last error: %w",
-			unanswered, lookupErr)
+		return countNet, fmt.Errorf("%w, %d keys could not be looked up in the lower segments, last error: %w",
+			errCountUnknown, unanswered, lookupErr)
 	}
 	return countNet, nil
 }
@@ -114,7 +146,7 @@ func (s *segment) initNetAdditions(exists existsOnLowerSegmentsFn, precomputed *
 	s.countNetAdditions, s.countNetAdditionsErr = s.computeNetAdditions(exists)
 	if s.countNetAdditionsErr != nil {
 		s.logger.WithField("path", s.path).
-			Errorf("object count unknown, Count fails until a compaction or a load computes it: %v", s.countNetAdditionsErr)
+			Errorf("Count fails until the count is computed again: %v", s.countNetAdditionsErr)
 		return false
 	}
 	return true
@@ -127,7 +159,6 @@ func (s *segment) initCountNetAdditions(exists existsOnLowerSegmentsFn, overwrit
 	}
 
 	path := s.countNetPath()
-	s.metaPaths = append(s.metaPaths, path)
 
 	loadFromDisk, err := fileExistsInList(existingFilesList, filepath.Base(path))
 	if err != nil {
@@ -160,6 +191,7 @@ func (s *segment) initCountNetAdditions(exists existsOnLowerSegmentsFn, overwrit
 	if err := s.storeCountNetOnDisk(); err != nil {
 		return fmt.Errorf("store count net additions on disk: %w", err)
 	}
+	s.metaPaths = append(s.metaPaths, path)
 
 	return nil
 }
@@ -168,17 +200,23 @@ func (s *segment) storeCountNetOnDisk() error {
 	return storeCountNetOnDisk(s.countNetPath(), s.countNetAdditions, s.observeMetaWrite)
 }
 
-// setCountNetAdditions stores a count the segment group computed for a segment
-// whose count is shifted. It goes into the .cna file, so a .metadata file the
+// setCountNetAdditions sets the count the segment group computed for a segment
+// whose count is shifted or unknown, with the error it computed it with. Only an
+// exact count is stored: it goes into the .cna file, so a .metadata file the
 // count could not be read from is removed.
-func (s *segment) setCountNetAdditions(count int) error {
+func (s *segment) setCountNetAdditions(count int, countErr error) error {
+	s.countLock.Lock()
+	s.countNetAdditions, s.countNetAdditionsErr = count, countErr
+	s.countLock.Unlock()
+	if countErr != nil {
+		return nil
+	}
 	if err := storeCountNetOnDisk(s.countNetPath(), count, s.observeMetaWrite); err != nil {
 		return fmt.Errorf("store count net additions on disk: %w", err)
 	}
 	if err := os.Remove(s.metadataPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("remove unreadable metadata: %w", err)
 	}
-	s.countNetAdditions, s.countNetAdditionsErr = count, nil
 	return nil
 }
 
