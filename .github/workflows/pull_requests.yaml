@@ -384,6 +384,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
+        id: go
         uses: ./.github/actions/setup-go
         with:
           # PRs restore the branch's cache; saving their own would evict it
@@ -398,6 +399,11 @@ jobs:
             huggingface-cache-${{ runner.os }}-
       - name: Integration test
         run: ./test/run.sh ${{ matrix.test }}
+      # The jobs that test these packages restore the cache this job saves. If a
+      # package does not compile here, the job fails and saves no cache.
+      - name: Compile acceptance and module tests into the Go cache
+        if: steps.go.outputs.saves-cache == 'true'
+        run: go test -race -c -o /dev/null ./test/acceptance/... ./test/modules/...
   Modules-Acceptance-Tests:
     name: modules (${{ matrix.name }})
     runs-on: ubicloud-standard-4
