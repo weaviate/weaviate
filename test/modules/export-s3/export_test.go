@@ -1061,12 +1061,11 @@ func TestExport_ColdTenantReactivatedDuringExport(t *testing.T) {
 		{Name: "tenantA", ActivityStatus: models.TenantActivityStatusCOLD},
 	})
 
-	// Start the export. The snapshot copies the WAL from disk.
-	exportCh := make(chan error, 1)
-	go func() {
-		_, err := exporttest.CreateExport(t, "s3", exportID, []string{className})
-		exportCh <- err
-	}()
+	// Start the export. The snapshot copies the WAL from disk, and is complete once
+	// CreateExport returns. The writes below must wait for that, because CreateExport
+	// takes a new snapshot when it retries.
+	_, err := exporttest.CreateExport(t, "s3", exportID, []string{className})
+	require.NoError(t, err)
 
 	// Immediately reactivate the tenant and write more data. This modifies
 	// the original WAL file on disk. If the snapshot had hard-linked the
@@ -1077,7 +1076,6 @@ func TestExport_ColdTenantReactivatedDuringExport(t *testing.T) {
 	postObjects := makeObjects(className, "tenantA", 50)
 	helper.CreateObjectsBatchCL(t, postObjects, types.ConsistencyLevelAll)
 
-	requireExportCreated(t, exportCh)
 	exporttest.ExpectExportEventuallySucceeded(t, "s3", exportID)
 
 	// The export must contain exactly the pre-export objects. Post-export
@@ -1532,7 +1530,7 @@ func TestExport_ConcurrentExport(t *testing.T) {
 	require.NoError(t, err)
 
 	// Immediately start a second export — should get 409 (already active)
-	_, err = exporttest.CreateExport(t, "s3", exportIDB, []string{classNameB})
+	_, err = exporttest.TryCreateExport(t, "s3", exportIDB, []string{classNameB})
 	if err != nil {
 		require.Contains(t, err.Error(), "409",
 			"concurrent export should be rejected with 409, got: %v", err)
