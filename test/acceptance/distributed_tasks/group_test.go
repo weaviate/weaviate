@@ -24,15 +24,14 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// Group finalization acceptance tests (shared cluster)
+// Group finalization acceptance tests
 // ---------------------------------------------------------------------------
 
 func TestGroupFinalizationSuite(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	compose, cleanup := start3NodeDTMCluster(ctx, t)
-	defer cleanup()
+	compose := cluster.Get(t)
 
 	restURI := compose.GetWeaviate().URI()
 	debugURI := compose.GetWeaviate().DebugURI()

@@ -12,9 +12,6 @@
 package test
 
 import (
-	//"context"
-
-	"context"
 	"encoding/json"
 	"fmt"
 	"testing"
@@ -23,12 +20,10 @@ import (
 	"github.com/weaviate/weaviate/usecases/config/runtime"
 
 	"github.com/stretchr/testify/require"
-	"github.com/stretchr/testify/suite"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/vectorindex/flat"
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 
-	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 	"github.com/weaviate/weaviate/test/helper/sample-schema/articles"
 )
@@ -38,53 +33,8 @@ func TestAssignDynamic(t *testing.T) {
 	require.Equal(t, "rq-8", d.Get())
 }
 
-// DefaultQuantizationRQ8TestSuite shares one cluster booted with
-// DEFAULT_QUANTIZATION=rq-8 across the scenarios that assert the rq-8 default.
-// Each scenario recreates the Paragraph class, so the shared cluster carries no
-// state between them. The rq-1 default needs a different startup env, so
-// TestDefaultQuantizationRQ1 keeps its own cluster.
-type DefaultQuantizationRQ8TestSuite struct {
-	suite.Suite
-	compose *docker.DockerCompose
-	cancel  context.CancelFunc
-}
-
-func (suite *DefaultQuantizationRQ8TestSuite) SetupSuite() {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	suite.cancel = cancel
-
-	compose, err := docker.New().
-		WithWeaviateCluster(3).
-		WithWeaviateEnv("DEFAULT_QUANTIZATION", "rq-8").
-		WithWeaviateEnv("ASYNC_INDEXING", "true").
-		Start(ctx)
-	require.Nil(suite.T(), err)
-	suite.compose = compose
-}
-
-func (suite *DefaultQuantizationRQ8TestSuite) TearDownSuite() {
-	if suite.compose != nil {
-		require.NoError(suite.T(), suite.compose.Terminate(context.Background()))
-	}
-	if suite.cancel != nil {
-		suite.cancel()
-	}
-}
-
-func (suite *DefaultQuantizationRQ8TestSuite) TearDownTest() {
-	helper.SetupClient(suite.compose.GetWeaviate().URI())
-	helper.DeleteClassWithoutAssert(suite.T(), "Paragraph", "")
-}
-
-func TestDefaultQuantizationRQ8TestSuite(t *testing.T) {
-	suite.Run(t, new(DefaultQuantizationRQ8TestSuite))
-}
-
-func (suite *DefaultQuantizationRQ8TestSuite) TestDefaultQuantizationRQ8() {
-	t := suite.T()
-	compose := suite.compose
-
-	helper.SetupClient(compose.GetWeaviate().URI())
+func TestDefaultQuantizationRQ8(t *testing.T) {
+	configuredCluster.Use(t)
 
 	t.Run("RQ-8 with Hnsw index", func(t *testing.T) {
 		createClassDefaultQuantization(t, "hnsw", false, false)
@@ -217,21 +167,7 @@ func (suite *DefaultQuantizationRQ8TestSuite) TestDefaultQuantizationRQ8() {
 }
 
 func TestDefaultQuantizationRQ1(t *testing.T) {
-	mainCtx := context.Background()
-
-	compose, err := docker.New().
-		WithWeaviateCluster(3).
-		WithWeaviateEnv("DEFAULT_QUANTIZATION", "rq-1").
-		WithWeaviateEnv("ASYNC_INDEXING", "true").
-		Start(mainCtx)
-	require.Nil(t, err)
-	defer func() {
-		if err := compose.Terminate(mainCtx); err != nil {
-			t.Fatalf("failed to terminate test containers: %s", err.Error())
-		}
-	}()
-
-	helper.SetupClient(compose.GetWeaviate().URI())
+	overrideConfig(t, configuredCluster.Use(t), "default_quantization: rq-1")
 
 	t.Run("RQ-1 with Hnsw index", func(t *testing.T) {
 		createClassDefaultQuantization(t, "hnsw", false, false)
@@ -359,11 +295,8 @@ func TestDefaultQuantizationRQ1(t *testing.T) {
 	})
 }
 
-func (suite *DefaultQuantizationRQ8TestSuite) TestDefaultQuantizationWithSkipDefaultQuantization() {
-	t := suite.T()
-	compose := suite.compose
-
-	helper.SetupClient(compose.GetWeaviate().URI())
+func TestDefaultQuantizationWithSkipDefaultQuantization(t *testing.T) {
+	configuredCluster.Use(t)
 
 	t.Run("Skip RQ-8 with Hnsw index", func(t *testing.T) {
 		createClassDefaultQuantization(t, "hnsw", true, false)
@@ -455,11 +388,8 @@ func (suite *DefaultQuantizationRQ8TestSuite) TestDefaultQuantizationWithSkipDef
 	})
 }
 
-func (suite *DefaultQuantizationRQ8TestSuite) TestDefaultQuantizationOverride() {
-	t := suite.T()
-	compose := suite.compose
-
-	helper.SetupClient(compose.GetWeaviate().URI())
+func TestDefaultQuantizationOverride(t *testing.T) {
+	configuredCluster.Use(t)
 	t.Run("BQ override with Hnsw index", func(t *testing.T) {
 		createClassDefaultQuantization(t, "hnsw", false, true)
 

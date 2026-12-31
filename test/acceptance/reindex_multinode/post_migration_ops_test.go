@@ -78,7 +78,7 @@ func TestMultiNode_PostMigrationOps(t *testing.T) {
 
 	// Each operation sees both migrations and each migration both restart
 	// modes, without running the full cross product. A tokenization change
-	// moved without a restart is TestMultiNode_ReplicaMoveBeforeFinalizeKeepsMigratedIndex.
+	// moved without a restart is testReplicaMoveBeforeFinalizeKeepsMigratedIndex.
 	cases := []struct {
 		name          string
 		op            postMigrationOp

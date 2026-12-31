@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -28,7 +27,6 @@ import (
 	"github.com/weaviate/weaviate/adapters/handlers/mcp/create"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
-	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 )
 
@@ -72,38 +70,6 @@ func listMCPToolNames(ctx context.Context, t *testing.T, mcpURL, key string) []s
 	return names
 }
 
-// startMCPRuntimeToggleCluster boots a single-node cluster with MCP enabled,
-// runtime overrides enabled with a 1s reload interval, and an admin user.
-// Returns the compose and the MCP URL.
-func startMCPRuntimeToggleCluster(t *testing.T, ctx context.Context, adminUser, adminKey string) (*docker.DockerCompose, string) {
-	t.Helper()
-	emptyOverride := testcontainers.ContainerFile{
-		Reader:            strings.NewReader(""),
-		ContainerFilePath: runtimeOverridePath,
-		FileMode:          0o644,
-	}
-
-	compose, err := docker.New().
-		WithWeaviateEnv("AUTOSCHEMA_ENABLED", "false").
-		WithWeaviateWithGRPC().
-		WithRBAC().
-		WithApiKey().
-		WithUserApiKey(adminUser, adminKey).
-		WithRbacRoots(adminUser).
-		WithMCP().
-		WithWeaviateEnv("RUNTIME_OVERRIDES_ENABLED", "true").
-		WithWeaviateEnv("RUNTIME_OVERRIDES_PATH", runtimeOverridePath).
-		WithWeaviateEnv("RUNTIME_OVERRIDES_LOAD_INTERVAL", "1s").
-		WithWeaviateFiles(emptyOverride).
-		Start(ctx)
-	require.NoError(t, err)
-
-	helper.SetupClient(compose.GetWeaviate().URI())
-	helper.SetupGRPCClient(t, compose.GetWeaviate().GrpcURI())
-	mcpURL := fmt.Sprintf("http://%s", compose.GetWeaviate().McpURI())
-	return compose, mcpURL
-}
-
 // toggleStep represents a single runtime-toggle scenario: a YAML override to
 // apply, plus a verification function that asserts the resulting state.
 type toggleStep struct {
@@ -119,14 +85,11 @@ func TestMCPRuntimeConfigToggle(t *testing.T) {
 	mainCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	adminUser := "admin-user"
 	adminKey := "admin-key"
 
-	compose, mcpURL := startMCPRuntimeToggleCluster(t, mainCtx, adminUser, adminKey)
-	defer func() {
-		require.NoError(t, compose.Terminate(mainCtx))
-	}()
-	defer helper.ResetClient()
+	compose, down := composeUpShared(t)
+	defer down()
+	mcpURL := fmt.Sprintf("http://%s", compose.GetWeaviate().McpURI())
 
 	adminAuth := helper.CreateAuth(adminKey)
 
@@ -143,6 +106,7 @@ func TestMCPRuntimeConfigToggle(t *testing.T) {
 	defer helper.DeleteClassWithAuthz(t, className, adminAuth)
 
 	weaviateContainer := compose.GetWeaviateNode(1).Container()
+	defer writeRuntimeOverride(t, mainCtx, weaviateContainer, "")
 
 	// Helpers that close over test-level state.
 	expectToolVisibility := func(wantVisible bool, msg string) func(*testing.T, string, string) {

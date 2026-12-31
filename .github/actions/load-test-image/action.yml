@@ -1,0 +1,26 @@
+name: Load the shared test image
+description: >-
+  Load the weaviate/test-server image that the Build-Test-Image job built
+  earlier in the same run, and set TEST_WEAVIATE_IMAGE so nothing rebuilds it.
+runs:
+  using: composite
+  steps:
+    - name: Restore image from the cache
+      id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+      with:
+        path: /tmp/weaviate-test-image.tar.zst
+        key: weaviate-test-image-${{ github.run_id }}
+    # Ubicloud discards caches saved by fork PRs, so those runs download the
+    # artifact.
+    - name: Download image artifact
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      with:
+        name: weaviate-test-image
+        path: /tmp
+    - name: Load image
+      shell: bash
+      run: |
+        zstd -dc /tmp/weaviate-test-image.tar.zst | docker load
+        echo "TEST_WEAVIATE_IMAGE=weaviate/test-server" >> "$GITHUB_ENV"

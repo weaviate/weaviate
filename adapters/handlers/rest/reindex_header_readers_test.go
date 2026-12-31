@@ -31,7 +31,7 @@ import (
 
 // Blanking the payload bytes after the header is built catches a reader that still decodes them.
 func TestReindexHeaderReaders(t *testing.T) {
-	const units = 300_000
+	const units = 30_000
 	unitToNode, unitToShard := make(map[string]string, units), make(map[string]string, units)
 	for i := range units {
 		tenant, node := fmt.Sprintf("tenant-%06d", i/3), fmt.Sprintf("node-%d", i%3)

@@ -506,6 +506,26 @@ func DeleteClassWithoutAssert(t *testing.T, class, key string) {
 	_, _ = Client(t).Schema.SchemaObjectsDelete(params, auth)
 }
 
+// DeleteAllClasses empties the schema, for tests that share a cluster.
+func DeleteAllClasses(t *testing.T) {
+	t.Helper()
+	resp, err := Client(t).Schema.SchemaDump(schema.NewSchemaDumpParams(), nil)
+	require.NoError(t, err)
+	for _, class := range resp.Payload.Classes {
+		DeleteClass(t, class.Class)
+	}
+
+	// A delete returns on leader apply, and the collection limit counts the
+	// contacted node's own schema.
+	local := false
+	params := schema.NewSchemaDumpParams().WithConsistency(&local)
+	require.EventuallyWithT(t, func(ct *assert.CollectT) {
+		resp, err := Client(t).Schema.SchemaDump(params, nil)
+		require.NoError(ct, err)
+		assert.Empty(ct, resp.Payload.Classes)
+	}, 30*time.Second, 50*time.Millisecond, "deleted classes still in the local schema")
+}
+
 // DeleteClassEventually retries the class delete until the schema no longer reports it, for teardowns that may race a node restart.
 func DeleteClassEventually(t *testing.T, class, uri string) {
 	t.Helper()

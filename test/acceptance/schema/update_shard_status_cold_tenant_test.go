@@ -13,7 +13,6 @@ package test
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -26,7 +25,6 @@ import (
 	clcluster "github.com/weaviate/weaviate/client/cluster"
 	clschema "github.com/weaviate/weaviate/client/schema"
 	"github.com/weaviate/weaviate/entities/models"
-	"github.com/weaviate/weaviate/test/docker"
 )
 
 // Regression guard for the re-entrant FSM apply deadlock.
@@ -38,15 +36,7 @@ func TestUpdateShardStatusViaFollowerWhileTenantCold(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	compose, err := docker.New().
-		With3NodeCluster().
-		WithWeaviateEnv("AUTOSCHEMA_ENABLED", "false").
-		Start(ctx)
-	require.NoError(t, err)
-	defer func() {
-		// cluster may be wedged if the regression is back; Docker stop is forceful
-		require.NoError(t, compose.Terminate(context.Background()))
-	}()
+	compose := defaultCluster.Use(t)
 
 	const (
 		className  = "DeadlockProbe"
@@ -103,21 +93,22 @@ func TestUpdateShardStatusViaFollowerWhileTenantCold(t *testing.T) {
 
 	var followerClient *apiclient.Weaviate
 	t.Run("identify a follower", func(t *testing.T) {
-		stats, err := getClusterStatistics(ctx, node1Client)
-		require.NoError(t, err)
-
+		// Node 1 lists only the nodes it has met since its last start.
 		var leaderName string
-		for _, s := range stats.Statistics {
-			if s.Raft != nil && s.Raft.State == "Leader" {
-				leaderName = s.Name
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			stats, err := getClusterStatistics(ctx, node1Client)
+			require.NoError(c, err)
+			for _, s := range stats.Statistics {
+				if s.Raft != nil && s.Raft.State == "Leader" {
+					leaderName = s.Name
+				}
 			}
-		}
-		require.NotEmpty(t, leaderName, "no leader in cluster/statistics; got: %+v", stats.Statistics)
+			assert.NotEmpty(c, leaderName, "no leader in cluster/statistics; got: %+v", stats.Statistics)
+		}, 30*time.Second, 200*time.Millisecond)
 
-		// docker/compose.go sets CLUSTER_HOSTNAME=nodeN.
 		for i := 1; i <= 3; i++ {
-			if fmt.Sprintf("node%d", i) != leaderName {
-				followerClient = newNodeClient(compose.GetWeaviateNode(i).URI())
+			if node := compose.GetWeaviateNode(i); node.Name() != leaderName {
+				followerClient = newNodeClient(node.URI())
 				break
 			}
 		}

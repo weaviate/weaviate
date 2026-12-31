@@ -293,6 +293,11 @@ func (s *Searcher) DocIDsLimited(ctx context.Context, filter *filters.LocalFilte
 func (s *Searcher) docIDs(ctx context.Context, filter *filters.LocalFilter,
 	className schema.ClassName, limit int,
 ) (helpers.AllowList, error) {
+	// A filter another node sent arrives here unchecked, so any part can be missing.
+	if filter == nil || filter.Root == nil {
+		return nil, errors.New("filter has no root clause")
+	}
+
 	pv, err := s.extractPropValuePair(ctx, filter.Root, className)
 	if err != nil {
 		return nil, err
@@ -487,6 +492,10 @@ func (s *Searcher) buildPropValuePair(
 		out.children = children
 		out.operator = filter.Operator
 		return out, nil
+	}
+
+	if filter.On == nil || filter.Value == nil {
+		return nil, fmt.Errorf("filter clause with operator %q is missing its path, value or operands", filter.Operator.Name())
 	}
 
 	switch filter.Operator {

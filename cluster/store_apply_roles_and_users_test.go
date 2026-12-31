@@ -25,7 +25,6 @@ import (
 	"github.com/weaviate/weaviate/cluster/proto/api"
 	clusterrbac "github.com/weaviate/weaviate/cluster/rbac"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey"
-	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey/keys"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
@@ -92,9 +91,7 @@ func (s *rolesAndUsersStores) createRole(t *testing.T, name string) {
 
 func (s *rolesAndUsersStores) createUser(t *testing.T, id, namespace string) {
 	t.Helper()
-	_, hash, identifier, err := keys.CreateApiKeyAndHash()
-	require.NoError(t, err)
-	require.NoError(t, s.dynUser.CreateUser(id, hash, identifier, "", namespace, time.Now(), time.Time{}))
+	require.NoError(t, s.dynUser.CreateUser(id, "hash", "identifier-"+id, "", namespace, time.Now(), time.Time{}))
 }
 
 func (s *rolesAndUsersStores) customRoles(t *testing.T) []string {

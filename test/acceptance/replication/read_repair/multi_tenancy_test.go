@@ -13,7 +13,6 @@ package replication
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -25,7 +24,6 @@ import (
 	"github.com/weaviate/weaviate/client/objects"
 	"github.com/weaviate/weaviate/cluster/router/types"
 	"github.com/weaviate/weaviate/entities/models"
-	"github.com/weaviate/weaviate/entities/schema/crossref"
 	"github.com/weaviate/weaviate/test/acceptance/replication/common"
 	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
@@ -74,208 +72,106 @@ func (suite *ReplicationTestSuite) TestMultiTenancyEnabled() {
 		helper.CreateTenants(t, articleClass.Class, tenants)
 	})
 
-	t.Run("InsertParagraphsBatch", func(t *testing.T) {
-		t.Run("OnNode-3", func(t *testing.T) {
+	const (
+		updatedID    = strfmt.UUID("0f6a3f0e-6a55-4b0e-8d0c-5d2f3c1b7a90")
+		updatedTitle = "Article#9000"
+	)
+	tenant := tenantID.String()
+
+	t.Run("WriteThroughNode-3", func(t *testing.T) {
+		node3 := compose.ContainerURI(3)
+
+		t.Run("InsertParagraphsBatch", func(t *testing.T) {
 			batch := make([]*models.Object, len(paragraphIDs))
 			for i, id := range paragraphIDs {
 				batch[i] = articles.NewParagraph().
 					WithID(id).
 					WithContents(fmt.Sprintf("paragraph#%d", i)).
-					WithTenant(tenantID.String()).
+					WithTenant(tenant).
 					Object()
 			}
-			common.CreateTenantObjects(t, compose.ContainerURI(3), batch)
+			common.CreateTenantObjects(t, node3, batch)
 		})
 
-		t.Run("StopNode-3", func(t *testing.T) {
-			common.StopNodeAt(ctx, t, compose, 3)
-		})
-
-		t.Run("ObjectsExistOnNode-1", func(t *testing.T) {
-			count := common.CountTenantObjects(t, compose.ContainerURI(1),
-				"Paragraph", tenantID.String())
-			assert.Equal(t, int64(len(paragraphIDs)), count)
-		})
-
-		t.Run("ObjectsExistOnNode-2", func(t *testing.T) {
-			count := common.CountTenantObjects(t, compose.ContainerURI(2),
-				"Paragraph", tenantID.String())
-			assert.Equal(t, int64(len(paragraphIDs)), count)
-		})
-
-		t.Run("RestartNode-3", func(t *testing.T) {
-			common.StartNodeAt(ctx, t, compose, 3)
-			common.WaitForNodeReadyForTenant(t, compose.ContainerURI(3), "Paragraph", paragraphIDs[0], tenantID.String())
-		})
-	})
-
-	t.Run("InsertArticlesIndividually", func(t *testing.T) {
-		t.Run("CreateObjectsOnNode-3", func(t *testing.T) {
+		t.Run("InsertArticlesIndividually", func(t *testing.T) {
 			for i, id := range articleIDs {
 				obj := articles.NewArticle().
 					WithID(id).
 					WithTitle(fmt.Sprintf("Article#%d", i)).
-					WithTenant(tenantID.String()).
+					WithTenant(tenant).
 					Object()
-				common.CreateObjectCL(t, compose.ContainerURI(3), obj, types.ConsistencyLevelQuorum)
+				require.NoError(t, common.CreateObjectCL(t, node3, obj, types.ConsistencyLevelAll))
 			}
 		})
 
-		t.Run("StopNode-3", func(t *testing.T) {
-			time.Sleep(time.Second)
-			common.StopNodeAt(ctx, t, compose, 3)
+		t.Run("AddReferences", func(t *testing.T) {
+			common.AddTenantReferences(t, node3, articleToParagraphRefs(tenant))
 		})
 
-		t.Run("ObjectsExistOnNode-1", func(t *testing.T) {
-			count := common.CountTenantObjects(t, compose.ContainerURI(1),
-				"Article", tenantID.String())
-			assert.Equal(t, int64(len(articleIDs)), count)
-		})
-		t.Run("ObjectsExistOnNode-2", func(t *testing.T) {
-			count := common.CountTenantObjects(t, compose.ContainerURI(2),
-				"Article", tenantID.String())
-			assert.Equal(t, int64(len(articleIDs)), count)
-		})
-
-		t.Run("RestartNode-3", func(t *testing.T) {
-			common.StartNodeAt(ctx, t, compose, 3)
-			common.WaitForNodeReadyForTenant(t, compose.ContainerURI(3), "Paragraph", paragraphIDs[0], tenantID.String())
+		t.Run("UpdateObject", func(t *testing.T) {
+			obj := articles.NewArticle().WithID(updatedID).WithTitle("Article#to be updated").WithTenant(tenant).Object()
+			require.NoError(t, common.CreateObjectCL(t, node3, obj, types.ConsistencyLevelAll))
+			obj = articles.NewArticle().WithID(updatedID).WithTitle(updatedTitle).WithTenant(tenant).Object()
+			require.NoError(t, common.UpdateObjectCL(t, node3, obj, types.ConsistencyLevelQuorum))
 		})
 	})
 
-	t.Run("AddReferences", func(t *testing.T) {
-		refs := make([]*models.BatchReference, len(articleIDs))
-		for i := range articleIDs {
-			refs[i] = &models.BatchReference{
-				From:   strfmt.URI(crossref.NewSource("Article", "hasParagraphs", articleIDs[i]).String()),
-				To:     strfmt.URI(crossref.NewLocalhost("Paragraph", paragraphIDs[i]).String()),
-				Tenant: tenantID.String(),
-			}
+	t.Run("StopNode-3", func(t *testing.T) {
+		common.StopNodeAt(ctx, t, compose, 3)
+	})
+
+	for _, node := range []struct {
+		name string
+		uri  string
+	}{
+		{name: docker.Weaviate0, uri: compose.ContainerURI(1)},
+		{name: docker.Weaviate1, uri: compose.ContainerURI(2)},
+	} {
+		t.Run("WritesAreOn/"+node.name, func(t *testing.T) {
+			t.Run("Inserted", func(t *testing.T) {
+				assert.EqualValues(t, len(paragraphIDs), common.CountTenantObjects(t, node.uri, "Paragraph", tenant))
+				// the updated article is not one of articleIDs
+				assert.EqualValues(t, len(articleIDs)+1, common.CountTenantObjects(t, node.uri, "Article", tenant))
+			})
+
+			t.Run("References", func(t *testing.T) {
+				resp := common.GQLTenantGet(t, node.uri, "Article", types.ConsistencyLevelOne,
+					tenant, "_additional{id}", "hasParagraphs {... on Paragraph {_additional{id}}}")
+				requireArticlesReferenceParagraphs(t, resp)
+			})
+
+			t.Run("Updated", func(t *testing.T) {
+				obj, err := common.GetTenantObjectFromNode(t, node.uri, "Article", updatedID, node.name, tenant)
+				require.NoError(t, err)
+				require.Equal(t, updatedTitle, obj.Properties.(map[string]any)["title"])
+			})
+		})
+	}
+
+	t.Run("RestartNode-3", func(t *testing.T) {
+		common.StartNodeAt(ctx, t, compose, 3)
+		for class, id := range map[string]strfmt.UUID{"Paragraph": paragraphIDs[0], "Article": articleIDs[0]} {
+			common.WaitForNodeReadyForTenant(t, compose.ContainerURI(3), class, id, tenant)
 		}
-
-		t.Run("AddReferencesToNode-3", func(t *testing.T) {
-			common.AddTenantReferences(t, compose.ContainerURI(3), refs)
-		})
-
-		t.Run("StopNode-3", func(t *testing.T) {
-			common.StopNodeAt(ctx, t, compose, 3)
-		})
-
-		t.Run("ReferencesExistsONNode-2", func(t *testing.T) {
-			type additional struct {
-				ID strfmt.UUID `json:"id"`
-			}
-
-			type article struct {
-				Additional    additional `json:"_additional"`
-				HasParagraphs []struct {
-					Additional additional `json:"_additional"`
-				} `json:"hasParagraphs"`
-			}
-
-			// maps article id to referenced paragraph id
-			refPairs := make(map[strfmt.UUID]strfmt.UUID)
-			resp := common.GQLTenantGet(t, compose.ContainerURI(2), "Article", types.ConsistencyLevelOne,
-				tenantID.String(), "_additional{id}", "hasParagraphs {... on Paragraph {_additional{id}}}")
-			assert.Len(t, resp, len(articleIDs))
-
-			for _, r := range resp {
-				b, err := json.Marshal(r)
-				require.Nil(t, err)
-				var art article
-				err = json.Unmarshal(b, &art)
-				require.Nil(t, err)
-				require.Len(t, art.HasParagraphs, 1)
-				refPairs[art.Additional.ID] = art.HasParagraphs[0].Additional.ID
-			}
-
-			for i := range articleIDs {
-				paragraphID, ok := refPairs[articleIDs[i]]
-				require.True(t, ok, "expected %q to be in refPairs: %+v", articleIDs[i], refPairs)
-				assert.Equal(t, paragraphIDs[i], paragraphID)
-			}
-		})
-
-		t.Run("RestartNode-3", func(t *testing.T) {
-			common.StartNodeAt(ctx, t, compose, 3)
-			common.WaitForNodeReadyForTenant(t, compose.ContainerURI(3), "Paragraph", paragraphIDs[0], tenantID.String())
-		})
 	})
 
-	t.Run("UpdateObject", func(t *testing.T) {
-		before, err := common.GetTenantObject(t, compose.ContainerURI(1), "Article", articleIDs[0], tenantID.String())
-		require.Nil(t, err)
-		newTitle := "Article#9000"
-
-		t.Run("OnNode-3", func(t *testing.T) {
-			patch := &models.Object{
-				ID:         before.ID,
-				Class:      "Article",
-				Properties: map[string]interface{}{"title": newTitle},
-				Tenant:     tenantID.String(),
-			}
-			common.UpdateObjectCL(t, compose.ContainerURI(3), patch, types.ConsistencyLevelQuorum)
-		})
-
-		t.Run("StopNode-3", func(t *testing.T) {
-			common.StopNodeAt(ctx, t, compose, 3)
-		})
-
-		t.Run("PatchedOnNode-1", func(t *testing.T) {
-			after, err := common.GetTenantObjectFromNode(t, compose.ContainerURI(1),
-				"Article", articleIDs[0], docker.Weaviate0, tenantID.String())
-			require.Nil(t, err)
-
-			newVal, ok := after.Properties.(map[string]interface{})["title"]
-			require.True(t, ok)
-			assert.Equal(t, newTitle, newVal)
-		})
-
-		t.Run("RestartNode-3", func(t *testing.T) {
-			common.StartNodeAt(ctx, t, compose, 3)
-			common.WaitForNodeReadyForTenant(t, compose.ContainerURI(3), "Paragraph", paragraphIDs[0], tenantID.String())
-		})
-	})
-
+	// Apart from the count, which covers all replicas, every node answers the reads below
+	// from its own replica, so none has to stop.
 	t.Run("DeleteObject", func(t *testing.T) {
-		t.Run("OnNode-1", func(t *testing.T) {
-			common.DeleteTenantObject(t, compose.ContainerURI(1), "Article", articleIDs[0], tenantID.String(), types.ConsistencyLevelAll)
-		})
+		common.DeleteTenantObject(t, compose.ContainerURI(1), "Article", articleIDs[0], tenant, types.ConsistencyLevelAll)
 
-		t.Run("StopNode-3", func(t *testing.T) {
-			common.StopNodeAt(ctx, t, compose, 3)
-		})
-
-		t.Run("OnNode-2", func(t *testing.T) {
-			_, err := common.GetTenantObjectFromNode(t, compose.ContainerURI(2),
-				"Article", articleIDs[0], docker.Weaviate1, tenantID.String())
-			assert.Equal(t, &objects.ObjectsClassGetNotFound{}, err)
-		})
-
-		t.Run("RestartNode-3", func(t *testing.T) {
-			common.StartNodeAt(ctx, t, compose, 3)
-			common.WaitForNodeReadyForTenant(t, compose.ContainerURI(3), "Paragraph", paragraphIDs[0], tenantID.String())
-		})
+		_, err := common.GetTenantObjectFromNode(t, compose.ContainerURI(2),
+			"Article", articleIDs[0], docker.Weaviate1, tenant)
+		assert.Equal(t, &objects.ObjectsClassGetNotFound{}, err)
 	})
 
 	t.Run("BatchAllObjects", func(t *testing.T) {
-		t.Run("OnNode-2", func(t *testing.T) {
-			common.DeleteTenantObjects(t, compose.ContainerURI(2),
-				"Article", []string{"title"}, "Article#*", tenantID.String(), types.ConsistencyLevelAll)
-		})
+		common.DeleteTenantObjects(t, compose.ContainerURI(2),
+			"Article", []string{"title"}, "Article#*", tenant, types.ConsistencyLevelAll)
 
-		t.Run("StopNode-2", func(t *testing.T) {
-			common.StopNodeAt(ctx, t, compose, 2)
-		})
-
-		t.Run("OnNode-1", func(t *testing.T) {
-			count := common.CountTenantObjects(t, compose.ContainerURI(1), "Article", tenantID.String())
-			assert.Zero(t, count)
-		})
-
-		t.Run("RestartNode-2", func(t *testing.T) {
-			common.StartNodeAt(ctx, t, compose, 2)
-			common.WaitForNodeReadyForTenant(t, compose.ContainerURI(2), "Paragraph", paragraphIDs[0], tenantID.String())
-		})
+		for _, uri := range []string{compose.ContainerURI(1), compose.ContainerURI(3)} {
+			assert.Empty(t, common.GQLTenantGet(t, uri, "Article", types.ConsistencyLevelOne, tenant))
+		}
+		assert.Zero(t, common.CountTenantObjects(t, compose.ContainerURI(1), "Article", tenant))
 	})
 }

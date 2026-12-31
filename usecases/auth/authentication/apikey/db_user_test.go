@@ -12,7 +12,9 @@
 package apikey
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -20,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexedwards/argon2id"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -39,6 +42,29 @@ type activeExister struct{}
 
 func (activeExister) GetNamespace(string) (cmd.Namespace, bool) {
 	return cmd.Namespace{State: cmd.NamespaceStateActive}, true
+}
+
+// createCheapApiKeyAndHash returns what keys.CreateApiKeyAndHash does, but its hash
+// takes microseconds instead of most of a second under -race. Logins verify it with
+// the same code, because the hash carries its own argon2 parameters.
+func createCheapApiKeyAndHash() (apiKey, hash, identifier string, err error) {
+	random := make([]byte, keys.UserIdentifierBytesLength+keys.RandomBytesLength)
+	if _, err := rand.Read(random); err != nil {
+		return "", "", "", err
+	}
+	identifier = base64.StdEncoding.EncodeToString(random[:keys.UserIdentifierBytesLength])
+	randomKey := base64.StdEncoding.EncodeToString(random[keys.UserIdentifierBytesLength:])
+	apiKey = base64.StdEncoding.EncodeToString([]byte(identifier + "_" + randomKey + "_" + keys.DynUserIdentifier))
+	hash, err = argon2id.CreateHash(randomKey, &argon2id.Params{Memory: 8, Iterations: 1, Parallelism: 1, SaltLength: 16, KeyLength: 32})
+	return apiKey, hash, identifier, err
+}
+
+// requireCachedLogin checks whether dynUsers holds userId's verified key, which
+// lets the next login skip argon2.
+func requireCachedLogin(t *testing.T, dynUsers *DBUser, userId string, want bool) {
+	t.Helper()
+	_, cached := dynUsers.memoryOnlyData.weakKeyStorageById.Load(userId)
+	require.Equal(t, want, cached)
 }
 
 func TestDynUserConcurrency(t *testing.T) {
@@ -160,6 +186,7 @@ func TestConcurrentValidate(t *testing.T) {
 	userId1 := "id"
 	userId2 := "id2"
 
+	// the hashes have production cost, so the logins below overlap while argon2 runs
 	apiKey, hash, identifier, err := keys.CreateApiKeyAndHash()
 	require.NoError(t, err)
 
@@ -203,7 +230,7 @@ func TestDynUserTestSlowAfterWeakHash(t *testing.T) {
 	require.NoError(t, err)
 	userId := "id"
 
-	apiKey, hash, identifier, err := keys.CreateApiKeyAndHash()
+	apiKey, hash, identifier, err := createCheapApiKeyAndHash()
 	require.NoError(t, err)
 
 	require.NoError(t, dynUsers.CreateUser(userId, hash, identifier, "", "", time.Now(), time.Time{}))
@@ -211,22 +238,19 @@ func TestDynUserTestSlowAfterWeakHash(t *testing.T) {
 	randomKey, _, err := keys.DecodeApiKey(apiKey)
 	require.NoError(t, err)
 
-	_, ok := dynUsers.memoryOnlyData.weakKeyStorageById.Load(userId)
-	require.False(t, ok)
-
-	startSlow := time.Now()
+	requireCachedLogin(t, dynUsers, userId, false)
 	_, err = dynUsers.ValidateAndExtract(randomKey, identifier)
 	require.NoError(t, err)
-	tookSlow := time.Since(startSlow)
+	requireCachedLogin(t, dynUsers, userId, true)
 
-	_, ok = dynUsers.memoryOnlyData.weakKeyStorageById.Load(userId)
-	require.True(t, ok)
-
-	startFast := time.Now()
+	// argon2 refuses this stored hash, so only a login that uses the cache passes
+	const notArgon2 = "not an argon2 hash"
+	dynUsers.data.SecureKeyStorageById[userId] = notArgon2
+	dynUsers.memoryOnlyData.weakKeyStorageById.Store(userId, sha256.Sum256([]byte(randomKey+notArgon2)))
 	_, err = dynUsers.ValidateAndExtract(randomKey, identifier)
 	require.NoError(t, err)
-	tookFast := time.Since(startFast)
-	require.Less(t, tookFast, tookSlow)
+	_, err = dynUsers.ValidateAndExtract("wrong"+randomKey, identifier)
+	require.EqualError(t, err, "invalid token")
 }
 
 func TestUpdateUser(t *testing.T) {
@@ -234,7 +258,7 @@ func TestUpdateUser(t *testing.T) {
 	require.NoError(t, err)
 	userId := "id"
 
-	apiKey, hash, oldIdentifier, err := keys.CreateApiKeyAndHash()
+	apiKey, hash, oldIdentifier, err := createCheapApiKeyAndHash()
 	require.NoError(t, err)
 
 	require.NoError(t, dynUsers.CreateUser(userId, hash, oldIdentifier, "", "", time.Now(), time.Time{}))
@@ -248,7 +272,7 @@ func TestUpdateUser(t *testing.T) {
 	require.NotNil(t, principal)
 
 	// update key and check that original key does not work, but new one does
-	apiKeyNew, hashNew, newIdentifier, err := keys.CreateApiKeyAndHash()
+	apiKeyNew, hashNew, newIdentifier, err := createCheapApiKeyAndHash()
 	require.NoError(t, err)
 	require.NoError(t, dynUsers.RotateKey(userId, apiKeyNew[:3], hashNew, oldIdentifier, newIdentifier))
 
@@ -259,18 +283,15 @@ func TestUpdateUser(t *testing.T) {
 	require.Error(t, err)
 	require.Nil(t, principal)
 
-	// first login with new key is slow again, second is fast
-	startSlow := time.Now()
+	// first login with new key runs argon2 again, second uses the cache
+	requireCachedLogin(t, dynUsers, userId, false)
 	principal, err = dynUsers.ValidateAndExtract(randomKeyNew, newIdentifier)
 	require.NoError(t, err)
 	require.NotNil(t, principal)
-	tookSlow := time.Since(startSlow)
 
-	startFast := time.Now()
+	requireCachedLogin(t, dynUsers, userId, true)
 	_, err = dynUsers.ValidateAndExtract(randomKeyNew, newIdentifier)
 	require.NoError(t, err)
-	tookFast := time.Since(startFast)
-	require.Less(t, tookFast, tookSlow)
 }
 
 func TestCheckUserIdentifierExists(t *testing.T) {
@@ -278,7 +299,7 @@ func TestCheckUserIdentifierExists(t *testing.T) {
 	require.NoError(t, err)
 
 	userId := "id"
-	_, hash, identifier, err := keys.CreateApiKeyAndHash()
+	_, hash, identifier, err := createCheapApiKeyAndHash()
 	require.NoError(t, err)
 
 	exists, err := dynUsers.CheckUserIdentifierExists(identifier)
@@ -303,31 +324,28 @@ func TestSnapShotAndRestore(t *testing.T) {
 	userId1 := "id-1"
 	userId2 := "id-2"
 
-	apiKey, hash, identifier, err := keys.CreateApiKeyAndHash()
+	apiKey, hash, identifier, err := createCheapApiKeyAndHash()
 	require.NoError(t, err)
 
 	require.NoError(t, dynUsers.CreateUser(userId1, hash, identifier, "", "", time.Now(), time.Time{}))
 	login1, _, err := keys.DecodeApiKey(apiKey)
 	require.NoError(t, err)
 
-	apiKey2, hash2, identifier2, err := keys.CreateApiKeyAndHash()
+	apiKey2, hash2, identifier2, err := createCheapApiKeyAndHash()
 	require.NoError(t, err)
 	require.NoError(t, dynUsers.CreateUser(userId2, hash2, identifier2, "", "", time.Now(), time.Time{}))
 	login2, _, err := keys.DecodeApiKey(apiKey2)
 	require.NoError(t, err)
 
-	// first login is slow, second is fast
-	startSlow := time.Now()
+	// first login runs argon2, second uses the cache
+	requireCachedLogin(t, dynUsers, userId1, false)
 	principal, err := dynUsers.ValidateAndExtract(login1, identifier)
 	require.NoError(t, err)
 	require.NotNil(t, principal)
-	tookSlow := time.Since(startSlow)
 
-	startFast := time.Now()
+	requireCachedLogin(t, dynUsers, userId1, true)
 	_, err = dynUsers.ValidateAndExtract(login1, identifier)
 	require.NoError(t, err)
-	tookFast := time.Since(startFast)
-	require.Less(t, tookFast, tookSlow)
 
 	principal2, err := dynUsers.ValidateAndExtract(login2, identifier2)
 	require.NoError(t, err)
@@ -346,21 +364,19 @@ func TestSnapShotAndRestore(t *testing.T) {
 	// content should be identical:
 	// - all users and their status present
 	// - taking a new snapshot should be identical
-	// - only weak hash is missing => first login should be slow again
+	// - only weak hash is missing => first login should run argon2 again
 	snapshot2, err := dynUsers2.Snapshot()
 	require.NoError(t, err)
 	require.Equal(t, snapShot, snapshot2)
 
-	startAfterRestoreSlow := time.Now()
+	requireCachedLogin(t, dynUsers2, userId1, false)
 	_, err = dynUsers2.ValidateAndExtract(login1, identifier)
 	require.NoError(t, err)
-	tookAfterRestore := time.Since(startAfterRestoreSlow)
-	require.Less(t, tookFast, tookAfterRestore)
 
 	_, err = dynUsers2.ValidateAndExtract(login2, identifier2)
 	require.Error(t, err)
 
-	apiKey3, hash3, identifier3, err := keys.CreateApiKeyAndHash()
+	apiKey3, hash3, identifier3, err := createCheapApiKeyAndHash()
 	require.NoError(t, err)
 	require.NoError(t, dynUsers2.RotateKey(userId2, apiKey3[:3], hash3, identifier2, identifier3))
 
@@ -375,7 +391,7 @@ func TestSuspendAfterDelete(t *testing.T) {
 	require.NoError(t, err)
 	userId := "id"
 
-	_, hash, identifier, err := keys.CreateApiKeyAndHash()
+	_, hash, identifier, err := createCheapApiKeyAndHash()
 	require.NoError(t, err)
 
 	require.NoError(t, dynUsers.CreateUser(userId, hash, identifier, "", "", time.Now(), time.Time{}))
@@ -400,7 +416,7 @@ func TestLastUsedTime(t *testing.T) {
 
 	start := time.Now()
 
-	apiKey, hash, identifier, err := keys.CreateApiKeyAndHash()
+	apiKey, hash, identifier, err := createCheapApiKeyAndHash()
 	require.NoError(t, err)
 
 	require.NoError(t, dynUsers.CreateUser(userId, hash, identifier, "", "", time.Now(), time.Time{}))
@@ -473,7 +489,7 @@ func TestImportingAndSuspendingStaticKeys(t *testing.T) {
 	require.Error(t, err)
 	require.Nil(t, principal)
 
-	apiKey, hash, identifier, err := keys.CreateApiKeyAndHash()
+	apiKey, hash, identifier, err := createCheapApiKeyAndHash()
 	require.NoError(t, err)
 	require.NoError(t, dynUsers.RotateKey(userId, apiKey[:3], hash, "imported_"+userId, identifier))
 
@@ -519,7 +535,7 @@ func TestImportingStaticKeys(t *testing.T) {
 		require.Equal(t, user.CreatedAt, createdAt)
 		require.True(t, user.ImportedWithKey)
 
-		apiKey, hash, identifier, err := keys.CreateApiKeyAndHash()
+		apiKey, hash, identifier, err := createCheapApiKeyAndHash()
 		require.NoError(t, err)
 		require.NoError(t, dynUsers.RotateKey(userId, apiKey[:3], hash, "imported_"+userId, identifier))
 
@@ -565,7 +581,7 @@ func TestSnapshotRestoreEmpty(t *testing.T) {
 	require.NoError(t, err)
 	userId := "user"
 
-	_, hash, identifier, err := keys.CreateApiKeyAndHash()
+	_, hash, identifier, err := createCheapApiKeyAndHash()
 	require.NoError(t, err)
 
 	require.NoError(t, dynUsers.CreateUser(userId, hash, identifier, "", "", time.Now(), time.Time{}))
@@ -603,7 +619,7 @@ func TestCreateUserStoresNamespace(t *testing.T) {
 			dynUsers, err := NewDBUser(t.TempDir(), true, log, activeExister{})
 			require.NoError(t, err)
 
-			_, hash, identifier, err := keys.CreateApiKeyAndHash()
+			_, hash, identifier, err := createCheapApiKeyAndHash()
 			require.NoError(t, err)
 
 			require.NoError(t, dynUsers.CreateUser("u1", hash, identifier, "", tc.namespace, time.Now(), time.Time{}))
@@ -630,7 +646,7 @@ func TestSnapshotRestoreMultipleNamespaces(t *testing.T) {
 		{userId: "u4", namespace: ""}, // pre-namespace record
 	}
 	for _, s := range seeds {
-		_, hash, identifier, err := keys.CreateApiKeyAndHash()
+		_, hash, identifier, err := createCheapApiKeyAndHash()
 		require.NoError(t, err)
 		require.NoError(t, dynUsers.CreateUser(s.userId, hash, identifier, "", s.namespace, time.Now(), time.Time{}))
 	}
@@ -664,7 +680,7 @@ func TestValidateAndExtractReturnsNamespace(t *testing.T) {
 			dynUsers, err := NewDBUser(t.TempDir(), true, log, activeExister{})
 			require.NoError(t, err)
 
-			apiKey, hash, identifier, err := keys.CreateApiKeyAndHash()
+			apiKey, hash, identifier, err := createCheapApiKeyAndHash()
 			require.NoError(t, err)
 			require.NoError(t, dynUsers.CreateUser("u1", hash, identifier, "", tc.namespace, time.Now(), time.Time{}))
 
@@ -707,7 +723,7 @@ func mockNamespace(name string, state cmd.NamespaceState, found bool) func(*test
 // decoded login key and identifier.
 func createNamespacedUser(tb testing.TB, dyn *DBUser, namespace string) (userId, key, identifier string) {
 	tb.Helper()
-	apiKey, hash, identifier, err := keys.CreateApiKeyAndHash()
+	apiKey, hash, identifier, err := createCheapApiKeyAndHash()
 	require.NoError(tb, err)
 	require.NoError(tb, dyn.CreateUser("u1", hash, identifier, "", namespace, time.Now(), time.Time{}))
 	key, _, err = keys.DecodeApiKey(apiKey)
@@ -970,7 +986,7 @@ func TestUsersInNamespace(t *testing.T) {
 		{"u-unscoped", ""},
 	}
 	for _, s := range seeds {
-		_, hash, identifier, err := keys.CreateApiKeyAndHash()
+		_, hash, identifier, err := createCheapApiKeyAndHash()
 		require.NoError(t, err)
 		require.NoError(t, dynUsers.CreateUser(s.id, hash, identifier, "", s.namespace, time.Now(), time.Time{}))
 	}
@@ -995,7 +1011,7 @@ func TestDeleteUsersInNamespace(t *testing.T) {
 			{"u-unscoped", ""},
 		}
 		for _, s := range seeds {
-			_, hash, identifier, err := keys.CreateApiKeyAndHash()
+			_, hash, identifier, err := createCheapApiKeyAndHash()
 			require.NoError(t, err)
 			require.NoError(t, dynUsers.CreateUser(s.id, hash, identifier, "", s.namespace, time.Now(), time.Time{}))
 		}
@@ -1015,7 +1031,7 @@ func TestDeleteUsersInNamespace(t *testing.T) {
 		dynUsers, err := NewDBUser(t.TempDir(), false, log, activeExister{})
 		require.NoError(t, err)
 
-		_, hash, identifier, err := keys.CreateApiKeyAndHash()
+		_, hash, identifier, err := createCheapApiKeyAndHash()
 		require.NoError(t, err)
 		require.NoError(t, dynUsers.CreateUser("u1", hash, identifier, "", "alpha", time.Now(), time.Time{}))
 
@@ -1028,12 +1044,12 @@ func TestDeleteUsersInNamespace(t *testing.T) {
 		dynUsers, err := NewDBUser(t.TempDir(), false, log, activeExister{})
 		require.NoError(t, err)
 
-		_, hash, identifier, err := keys.CreateApiKeyAndHash()
+		_, hash, identifier, err := createCheapApiKeyAndHash()
 		require.NoError(t, err)
 		require.NoError(t, dynUsers.CreateUser("u1", hash, identifier, "", "alpha", time.Now(), time.Time{}))
 		require.NoError(t, dynUsers.DeleteUsersInNamespace("alpha"))
 
-		_, hash2, identifier2, err := keys.CreateApiKeyAndHash()
+		_, hash2, identifier2, err := createCheapApiKeyAndHash()
 		require.NoError(t, err)
 		require.NoError(t, dynUsers.CreateUser("u1", hash2, identifier2, "", "alpha", time.Now(), time.Time{}))
 
@@ -1057,7 +1073,7 @@ func TestDeleteUsersInNamespace(t *testing.T) {
 // cluster, MakeUserKey("id","ns") on a namespaced one.
 func seedUser(t *testing.T, u *DBUser, userId, namespace string) (login, identifier string) {
 	t.Helper()
-	apiKey, hash, ident, err := keys.CreateApiKeyAndHash()
+	apiKey, hash, ident, err := createCheapApiKeyAndHash()
 	require.NoError(t, err)
 	require.NoError(t, u.CreateUser(userId, hash, ident, "", namespace, time.Now(), time.Time{}))
 	login, _, err = keys.DecodeApiKey(apiKey)
@@ -1568,11 +1584,11 @@ func TestListAllUsers(t *testing.T) {
 	require.NoError(t, err)
 
 	// create users in different namespaces
-	_, hash1, identifier1, err := keys.CreateApiKeyAndHash()
+	_, hash1, identifier1, err := createCheapApiKeyAndHash()
 	require.NoError(t, err)
 	require.NoError(t, dynUsers.CreateUser("ns1:user", hash1, identifier1, "", "ns1", time.Now(), time.Time{}))
 
-	_, hash2, identifier2, err := keys.CreateApiKeyAndHash()
+	_, hash2, identifier2, err := createCheapApiKeyAndHash()
 	require.NoError(t, err)
 	require.NoError(t, dynUsers.CreateUser("ns2:user", hash2, identifier2, "", "ns2", time.Now(), time.Time{}))
 
@@ -1587,7 +1603,7 @@ func TestExportUsers(t *testing.T) {
 	t.Run("strong key user yields a credential record", func(t *testing.T) {
 		dynUsers, err := NewDBUser(t.TempDir(), false, log, activeExister{})
 		require.NoError(t, err)
-		_, hash, identifier, err := keys.CreateApiKeyAndHash()
+		_, hash, identifier, err := createCheapApiKeyAndHash()
 		require.NoError(t, err)
 		require.NoError(t, dynUsers.CreateUser("user", hash, identifier, "abc", "", time.Now(), time.Time{}))
 		expiresAt := time.Now().Add(time.Hour)
@@ -1609,10 +1625,10 @@ func TestExportUsers(t *testing.T) {
 	t.Run("user with no stored hash fails the whole export", func(t *testing.T) {
 		dynUsers, err := NewDBUser(t.TempDir(), false, log, activeExister{})
 		require.NoError(t, err)
-		_, hash, identifier, err := keys.CreateApiKeyAndHash()
+		_, hash, identifier, err := createCheapApiKeyAndHash()
 		require.NoError(t, err)
 		require.NoError(t, dynUsers.CreateUser("healthy", hash, identifier, "", "", time.Now(), time.Time{}))
-		_, hash2, identifier2, err := keys.CreateApiKeyAndHash()
+		_, hash2, identifier2, err := createCheapApiKeyAndHash()
 		require.NoError(t, err)
 		require.NoError(t, dynUsers.CreateUser("broken", hash2, identifier2, "", "", time.Now(), time.Time{}))
 		// No write path drops a hash, so corrupt the store directly.
@@ -1647,7 +1663,7 @@ func TestExportUsers(t *testing.T) {
 	t.Run("revoked strong key user yields sentinel with reason revoked", func(t *testing.T) {
 		dynUsers, err := NewDBUser(t.TempDir(), false, log, activeExister{})
 		require.NoError(t, err)
-		_, hash, identifier, err := keys.CreateApiKeyAndHash()
+		_, hash, identifier, err := createCheapApiKeyAndHash()
 		require.NoError(t, err)
 		require.NoError(t, dynUsers.CreateUser("user", hash, identifier, "", "", time.Now(), time.Time{}))
 		require.NoError(t, dynUsers.DeactivateUser("user", true))
@@ -1663,7 +1679,7 @@ func TestExportUsers(t *testing.T) {
 	t.Run("deactivated user carried with active false", func(t *testing.T) {
 		dynUsers, err := NewDBUser(t.TempDir(), false, log, activeExister{})
 		require.NoError(t, err)
-		_, hash, identifier, err := keys.CreateApiKeyAndHash()
+		_, hash, identifier, err := createCheapApiKeyAndHash()
 		require.NoError(t, err)
 		require.NoError(t, dynUsers.CreateUser("user", hash, identifier, "", "", time.Now(), time.Time{}))
 		require.NoError(t, dynUsers.DeactivateUser("user", false))
@@ -1692,7 +1708,7 @@ func TestCreateUserIdentifierInvariant(t *testing.T) {
 	t.Run("same identifier to a different user id is refused with ErrUserIdentifierExists", func(t *testing.T) {
 		dynUsers, err := NewDBUser(t.TempDir(), false, log, activeExister{})
 		require.NoError(t, err)
-		_, hash, identifier, err := keys.CreateApiKeyAndHash()
+		_, hash, identifier, err := createCheapApiKeyAndHash()
 		require.NoError(t, err)
 		require.NoError(t, dynUsers.CreateUser("user1", hash, identifier, "", "", time.Now(), time.Time{}))
 
@@ -1716,7 +1732,7 @@ func TestCreateUserIdentifierInvariant(t *testing.T) {
 	t.Run("same identifier to the same user id is idempotent", func(t *testing.T) {
 		dynUsers, err := NewDBUser(t.TempDir(), false, log, activeExister{})
 		require.NoError(t, err)
-		_, hash, identifier, err := keys.CreateApiKeyAndHash()
+		_, hash, identifier, err := createCheapApiKeyAndHash()
 		require.NoError(t, err)
 		require.NoError(t, dynUsers.CreateUser("user1", hash, identifier, "", "", time.Now(), time.Time{}))
 
@@ -1727,11 +1743,11 @@ func TestCreateUserIdentifierInvariant(t *testing.T) {
 	t.Run("same user id with a different identifier is refused with ErrUserExists", func(t *testing.T) {
 		dynUsers, err := NewDBUser(t.TempDir(), false, log, activeExister{})
 		require.NoError(t, err)
-		_, hash, identifier, err := keys.CreateApiKeyAndHash()
+		_, hash, identifier, err := createCheapApiKeyAndHash()
 		require.NoError(t, err)
 		require.NoError(t, dynUsers.CreateUser("user1", hash, identifier, "", "", time.Now(), time.Time{}))
 
-		_, otherHash, otherIdentifier, err := keys.CreateApiKeyAndHash()
+		_, otherHash, otherIdentifier, err := createCheapApiKeyAndHash()
 		require.NoError(t, err)
 		err = dynUsers.CreateUser("user1", otherHash, otherIdentifier, "", "", time.Now(), time.Time{})
 		require.ErrorIs(t, err, ErrUserExists)
@@ -1750,7 +1766,7 @@ func TestCreateUserIdentifierInvariant(t *testing.T) {
 	t.Run("create clears the verified key cache", func(t *testing.T) {
 		dynUsers, err := NewDBUser(t.TempDir(), false, log, activeExister{})
 		require.NoError(t, err)
-		apiKey, hash, identifier, err := keys.CreateApiKeyAndHash()
+		apiKey, hash, identifier, err := createCheapApiKeyAndHash()
 		require.NoError(t, err)
 		require.NoError(t, dynUsers.CreateUser("user1", hash, identifier, "", "", time.Now(), time.Time{}))
 
@@ -1763,7 +1779,7 @@ func TestCreateUserIdentifierInvariant(t *testing.T) {
 
 		// The cache entry is bound to the hash it was verified against, so a
 		// re-create must drop it rather than reject the newly stored credential.
-		_, newHash, _, err := keys.CreateApiKeyAndHash()
+		_, newHash, _, err := createCheapApiKeyAndHash()
 		require.NoError(t, err)
 		require.NoError(t, dynUsers.CreateUser("user1", newHash, identifier, "", "", time.Now(), time.Time{}))
 
@@ -1790,7 +1806,7 @@ func TestRestoreAcceptsRestoredKeyAfterCachedLogin(t *testing.T) {
 		{
 			name: "rotated key",
 			mutate: func(t *testing.T, dynUsers *DBUser, identifier string) (string, string) {
-				apiKey, hash, newIdentifier, err := keys.CreateApiKeyAndHash()
+				apiKey, hash, newIdentifier, err := createCheapApiKeyAndHash()
 				require.NoError(t, err)
 				require.NoError(t, dynUsers.RotateKey(userId, apiKey[:3], hash, identifier, newIdentifier))
 				key, _, err := keys.DecodeApiKey(apiKey)
@@ -1802,7 +1818,7 @@ func TestRestoreAcceptsRestoredKeyAfterCachedLogin(t *testing.T) {
 			name: "deleted and recreated user",
 			mutate: func(t *testing.T, dynUsers *DBUser, identifier string) (string, string) {
 				require.NoError(t, dynUsers.DeleteUser(userId))
-				apiKey, hash, newIdentifier, err := keys.CreateApiKeyAndHash()
+				apiKey, hash, newIdentifier, err := createCheapApiKeyAndHash()
 				require.NoError(t, err)
 				require.NoError(t, dynUsers.CreateUser(userId, hash, newIdentifier, "", "", time.Now(), time.Time{}))
 				key, _, err := keys.DecodeApiKey(apiKey)
@@ -1816,7 +1832,7 @@ func TestRestoreAcceptsRestoredKeyAfterCachedLogin(t *testing.T) {
 			dynUsers, err := NewDBUser(t.TempDir(), true, log, activeExister{})
 			require.NoError(t, err)
 
-			apiKey, hash, identifier, err := keys.CreateApiKeyAndHash()
+			apiKey, hash, identifier, err := createCheapApiKeyAndHash()
 			require.NoError(t, err)
 			require.NoError(t, dynUsers.CreateUser(userId, hash, identifier, "", "", time.Now(), time.Time{}))
 			key, _, err := keys.DecodeApiKey(apiKey)

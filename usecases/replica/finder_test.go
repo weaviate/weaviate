@@ -1208,8 +1208,11 @@ func TestFinderCountObjects(t *testing.T) {
 		cl       types.ConsistencyLevel
 		counts   map[string]int
 		errNodes []string
-		nodeErr  error         // what errNodes answer; nil for errAny
-		timeout  time.Duration // caller deadline; zero for none
+		nodeErr  error          // what errNodes answer; nil for errAny
+		timeout  time.Duration  // caller deadline; zero for none
+		slow     map[string]int // counts answered after 5s
+		flaky    map[string]int // counts answered after one failure
+		maxTook  time.Duration  // zero if not checked
 		want     int
 		wantErr  string // substring the call must fail with; empty if it must succeed
 	}{
@@ -1262,46 +1265,109 @@ func TestFinderCountObjects(t *testing.T) {
 			timeout:  time.Second,
 			wantErr:  "corrupt segment index",
 		},
+		{
+			name:     "ALL stops retrying a failing replica once a majority answered",
+			cl:       types.ConsistencyLevelAll,
+			errNodes: []string{"B"},
+			counts:   map[string]int{"A": 92, "C": 92},
+			want:     92,
+			maxTook:  time.Second,
+		},
+		{
+			name:     "ALL stops retrying a failing replica when the others disagree",
+			cl:       types.ConsistencyLevelAll,
+			errNodes: []string{"B"},
+			counts:   map[string]int{"A": 92, "C": 13},
+			want:     92,
+			maxTook:  time.Second,
+		},
+		{
+			name:   "ALL waits for a slow replica that has not failed",
+			cl:     types.ConsistencyLevelAll,
+			counts: map[string]int{"A": 100, "C": 92},
+			slow:   map[string]int{"B": 92},
+			want:   92,
+		},
+		{
+			name:     "ALL ends a failing replica's backoff once a majority answered",
+			cl:       types.ConsistencyLevelAll,
+			errNodes: []string{"B"},
+			slow:     map[string]int{"A": 92, "C": 92},
+			want:     92,
+			maxTook:  5 * time.Second,
+		},
+		{
+			name:   "ALL asks a replica again after one failure",
+			cl:     types.ConsistencyLevelAll,
+			counts: map[string]int{"A": 100, "C": 92},
+			flaky:  map[string]int{"B": 92},
+			want:   92,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			f := newFakeFactory(t, cls, shard, nodes, false)
-			finder := f.newFinder("A")
-			for node, count := range tt.counts {
-				f.RClient.EXPECT().CountObjects(anyVal, node, cls, shard).Return(count, nil)
-			}
-			// Maybe: which replicas the retry queue reaches before the deadline
-			// is timing-dependent; the counts above carry the fan-out assertions.
-			for _, node := range tt.errNodes {
-				f.RClient.EXPECT().CountObjects(anyVal, node, cls, shard).Return(0, cmp.Or(tt.nodeErr, errAny)).Maybe()
-			}
+			synctest.Test(t, func(t *testing.T) {
+				f := newFakeFactory(t, cls, shard, nodes, false)
+				finder := f.newFinder("A")
+				for node, count := range tt.counts {
+					f.RClient.EXPECT().CountObjects(anyVal, node, cls, shard).Return(count, nil)
+				}
+				for node, count := range tt.slow {
+					f.RClient.EXPECT().CountObjects(anyVal, node, cls, shard).RunAndReturn(
+						func(ctx context.Context, _, _, _ string) (int, error) {
+							select {
+							case <-ctx.Done():
+								return 0, ctx.Err()
+							case <-time.After(5 * time.Second):
+								return count, nil
+							}
+						})
+				}
+				for node, count := range tt.flaky {
+					f.RClient.EXPECT().CountObjects(anyVal, node, cls, shard).RunAndReturn(
+						func(context.Context, string, string, string) (int, error) {
+							time.Sleep(time.Millisecond) // fail after the others answered
+							return 0, errAny
+						}).Once()
+					f.RClient.EXPECT().CountObjects(anyVal, node, cls, shard).Return(count, nil).Once()
+				}
+				// Maybe: which replicas the retry queue reaches before the deadline
+				// is timing-dependent; the counts above carry the fan-out assertions.
+				for _, node := range tt.errNodes {
+					f.RClient.EXPECT().CountObjects(anyVal, node, cls, shard).Return(0, cmp.Or(tt.nodeErr, errAny)).Maybe()
+				}
 
-			collectionPlan, err := f.newRouter("A").BuildReadRoutingPlan(types.RoutingPlanBuildOptions{
-				ConsistencyLevel: tt.cl,
+				collectionPlan, err := f.newRouter("A").BuildReadRoutingPlan(types.RoutingPlanBuildOptions{
+					ConsistencyLevel: tt.cl,
+				})
+				require.NoError(t, err)
+
+				shardPlans := collectionPlan.ShardPlans(tt.cl)
+				require.Len(t, shardPlans, 1)
+				plan := shardPlans[0]
+
+				ctx := context.Background()
+				if tt.timeout > 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, tt.timeout)
+					defer cancel()
+				}
+
+				start := time.Now()
+				got, err := finder.CountObjects(ctx, plan)
+				if tt.maxTook > 0 {
+					assert.LessOrEqual(t, time.Since(start), tt.maxTook)
+				}
+				if tt.nodeErr != nil {
+					require.NoError(t, ctx.Err(), "retried until the caller's deadline")
+				}
+
+				if tt.wantErr != "" {
+					require.ErrorContains(t, err, tt.wantErr)
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, tt.want, got)
 			})
-			require.NoError(t, err)
-
-			shardPlans := collectionPlan.ShardPlans(tt.cl)
-			require.Len(t, shardPlans, 1)
-			plan := shardPlans[0]
-
-			ctx := context.Background()
-			if tt.timeout > 0 {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, tt.timeout)
-				defer cancel()
-			}
-
-			got, err := finder.CountObjects(ctx, plan)
-			if tt.nodeErr != nil {
-				require.NoError(t, ctx.Err(), "retried until the caller's deadline")
-			}
-
-			if tt.wantErr != "" {
-				require.ErrorContains(t, err, tt.wantErr)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
 		})
 	}
 }

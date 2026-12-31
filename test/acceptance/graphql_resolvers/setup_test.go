@@ -42,7 +42,9 @@ func TestGraphQL_AsyncIndexing(t *testing.T) {
 }
 
 func TestGraphQL_SyncIndexing(t *testing.T) {
-	testGraphQL(t, startWeaviateWithModel2Vec(t, nil))
+	host := startWeaviateWithModel2Vec(t, nil)
+	testGraphQL(t, host)
+	t.Run("hybrid and groupBy", func(t *testing.T) { testHybridAndGroupBy(t, host) })
 }
 
 // TestMetricsStability scrapes the metrics port of the shared test server,
@@ -172,39 +174,14 @@ func testGraphQL(t *testing.T, host string) {
 	deleteObjectClass(t, "CustomVectorClass")
 }
 
-func TestAggregateHybrid(t *testing.T) {
-	host := startWeaviateWithModel2Vec(t, nil)
+func testHybridAndGroupBy(t *testing.T, host string) {
 	t.Run("setup test schema", func(t *testing.T) { addTestSchema(t, host) })
+	defer helper.DeleteAllClasses(t)
 
 	t.Run("import test data (company groups)", addTestDataCompanyGroups)
 	t.Run("import test data (500 random strings)", addTestDataRansomNotes)
 
 	t.Run("aggregate hybrid groupby", aggregateHybridGroupBy)
-
-	deleteObjectClass(t, "Person")
-	deleteObjectClass(t, "Pizza")
-	deleteObjectClass(t, "Country")
-	deleteObjectClass(t, "City")
-	deleteObjectClass(t, "Airport")
-	deleteObjectClass(t, "Company")
-	deleteObjectClass(t, "RansomNote")
-	deleteObjectClass(t, "MultiShard")
-	deleteObjectClass(t, "HasDateField")
-	deleteObjectClass(t, arrayClassName)
-	deleteObjectClass(t, duplicatesClassName)
-	deleteObjectClass(t, noPropsClassName)
-	deleteObjectClass(t, "CursorClass")
-	deleteObjectClass(t, "CompanyGroup")
-	deleteObjectClass(t, "CustomVectorClass")
-}
-
-func TestGroupBy(t *testing.T) {
-	host := startWeaviateWithModel2Vec(t, nil)
-	t.Run("setup test schema", func(t *testing.T) { addTestSchema(t, host) })
-
-	t.Run("import test data (company groups)", addTestDataCompanyGroups)
-	t.Run("import test data (500 random strings)", addTestDataRansomNotes)
-
 	t.Run("groupBy objects with bm25", groupByBm25)
 	t.Run("groupBy objects with hybrid nearvector", groupByHybridNearVector)
 	t.Run("hybrid search group by array properties", hybridSearchGroupByArrayTests)
@@ -213,22 +190,6 @@ func TestGroupBy(t *testing.T) {
 	t.Run("vector and nearText", vectorNearText)
 
 	t.Run("0 alpha no query", twoVector)
-
-	deleteObjectClass(t, "Person")
-	deleteObjectClass(t, "Pizza")
-	deleteObjectClass(t, "Country")
-	deleteObjectClass(t, "City")
-	deleteObjectClass(t, "Airport")
-	deleteObjectClass(t, "Company")
-	deleteObjectClass(t, "RansomNote")
-	deleteObjectClass(t, "MultiShard")
-	deleteObjectClass(t, "HasDateField")
-	deleteObjectClass(t, arrayClassName)
-	deleteObjectClass(t, duplicatesClassName)
-	deleteObjectClass(t, noPropsClassName)
-	deleteObjectClass(t, "CursorClass")
-	deleteObjectClass(t, "CompanyGroup")
-	deleteObjectClass(t, "CustomVectorClass")
 }
 
 func boolRef(a bool) *bool {

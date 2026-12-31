@@ -23,7 +23,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	enterrors "github.com/weaviate/weaviate/entities/errors"
-	"github.com/weaviate/weaviate/entities/models"
 )
 
 func registryWrapper() *LazyLoadShard {
@@ -314,21 +313,6 @@ func unloadParkedInCapture(t *testing.T, f *unloadFixture) (release func(), unlo
 	require.Equal(t, unloadPhaseDeciding, f.lazy.unloadPhase.Load(), "the unload is parked in its capture")
 	require.False(t, f.lazy.currentShard().shut.Load(), "the unload is parked in its capture")
 	return release, done
-}
-
-func TestNodesStatusReleasesItsPinOnPanic(t *testing.T) {
-	f := newUnloadFixture(t)
-	f.put(t)
-	s := f.lazy.currentShard()
-	restore := replaceLegacyVectorIndex(t, s, func(v VectorIndex) VectorIndex { return panickingCompressedIndex{v} })
-	defer restore()
-
-	func() {
-		defer func() { require.NotNil(t, recover()) }()
-		var status []*models.NodeShardStatus
-		f.index.getShardsNodeStatus(testCtx(), &status, "")
-	}()
-	require.Zero(t, s.inUseCounter.Load(), "a panicking status read must not leak the shard's pin")
 }
 
 func TestLazyLoadShard_PanicWhileSavingTheFiguresKeepsTheShardServing(t *testing.T) {

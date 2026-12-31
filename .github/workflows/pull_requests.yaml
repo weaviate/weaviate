@@ -409,22 +409,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: "backup-azure"
-            test: "--only-module-backup-azure"
-          - name: "backup-filesystem"
-            test: "--only-module-backup-filesystem"
-          - name: "backup-gcs"
-            test: "--only-module-backup-gcs"
-          - name: "backup-s3"
-            test: "--only-module-backup-s3"
-          - name: "export-filesystem"
-            test: "--only-module-export-filesystem"
-          - name: "export-s3"
-            test: "--only-module-export-s3"
+          - name: "backup-export-model2vec"
+            test: "--acceptance-modules-backup-export-model2vec"
+            timeout_minutes: 30
           - name: "offload-s3"
             test: "--only-module-offload-s3"
-          - name: "text2vec-model2vec"
-            test: "--only-module-text2vec-model2vec"
+            timeout_minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
@@ -436,19 +426,10 @@ jobs:
           namespace: semitechnologies
           connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
           expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
-      - name: Determine timeout for test
-        env:
-          MATRIX_TEST: ${{ matrix.name }}
-        run: |
-          if [[ "$MATRIX_TEST" == "offload-s3" ]]; then
-            echo "test_timeout_minutes=45" >> $GITHUB_ENV
-          else
-            echo "test_timeout_minutes=15" >> $GITHUB_ENV
-          fi
       - name: Acceptance tests (modules)
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
         with:
-          timeout_minutes: ${{ env.test_timeout_minutes }}
+          timeout_minutes: ${{ matrix.timeout_minutes }}
           max_attempts: 2
           command: ./test/run.sh ${{ matrix.test }}
           on_retry_command: ./test/run.sh --cleanup
@@ -682,9 +663,49 @@ jobs:
           META_APIKEY: ${{ secrets.META_APIKEY }}
           TYPESAFEAI_APIKEY: ${{ secrets.TYPESAFEAI_APIKEY }}
         run: ./test/run.sh ${{ matrix.test }}
+  Build-Test-Image:
+    name: build test image
+    # Every job that runs weaviate/test-server waits for this one, so it gets 16 premium cores to compile faster.
+    runs-on: ubicloud-premium-16-ubuntu-2404
+    if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write  # Docker Hub OIDC login
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Login to Docker Hub
+        if: ${{ !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
+        uses: ./.github/actions/docker-login-oidc
+        with:
+          namespace: semitechnologies
+          connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
+      - name: Build image
+        uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
+        with:
+          timeout_minutes: 10
+          max_attempts: 2
+          command: ./test/run.sh --build-test-image
+      - name: Save image to a file
+        shell: bash  # sets pipefail, so a failed docker save fails the step
+        run: docker save weaviate/test-server | zstd -T0 > /tmp/weaviate-test-image.tar.zst
+      # The load-test-image action reads the cache first, then the artifact.
+      - name: Cache image
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        with:
+          path: /tmp/weaviate-test-image.tar.zst
+          key: weaviate-test-image-${{ github.run_id }}
+      - name: Upload image artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: weaviate-test-image
+          path: /tmp/weaviate-test-image.tar.zst
+          compression-level: 0  # already compressed
+          retention-days: 30  # GitHub allows re-runs for 30 days
   Acceptance-Tests:
     name: acceptance (${{ matrix.name }})
     runs-on: ubicloud-standard-4
+    needs: Build-Test-Image
     if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
     permissions:
       contents: read
@@ -701,35 +722,22 @@ jobs:
             test: "--acceptance-only-fast-group-3"
           - name: "fast-group-4"
             test: "--acceptance-only-fast-group-4"
-          - name: "fast-group-5"
-            test: "--acceptance-only-fast-group-5"
-          - name: "fast-group-6"
-            test: "--acceptance-only-fast-group-6"
-          - name: "graphql"
-            test: "--acceptance-only-graphql"
           - name: "authz"
             test: "--acceptance-only-authz"
-          - name: "mcp"
-            test: "--acceptance-only-mcp"
-          - name: "replication"
-            test: "--acceptance-only-replication"
-          - name: "replication-grpc"
-            test: "--acceptance-only-replication"
+          - name: "replication-replica-slow"
+            test: "--acceptance-only-replication-replica-slow"
+          - name: "replication-replica-slow-grpc"
+            test: "--acceptance-only-replication-replica-slow"
             grpc_replication: "true"
           - name: "async-replication-group-1"
             test: "--acceptance-only-async-replication-group-1"
           - name: "async-replication-group-1-grpc"
             test: "--acceptance-only-async-replication-group-1"
             grpc_replication: "true"
-          - name: "async-replication-group-2"
-            test: "--acceptance-only-async-replication-group-2"
-          - name: "async-replication-group-2-grpc"
-            test: "--acceptance-only-async-replication-group-2"
-            grpc_replication: "true"
-          - name: "replica-fast"
-            test: "--acceptance-only-replica-replication-fast"
-          - name: "replica-fast-grpc"
-            test: "--acceptance-only-replica-replication-fast"
+          - name: "replica-fast-async-replication-group-2"
+            test: "--acceptance-only-replica-fast-async-replication-group-2"
+          - name: "replica-fast-async-replication-group-2-grpc"
+            test: "--acceptance-only-replica-fast-async-replication-group-2"
             grpc_replication: "true"
           - name: "go-client-group-1"
             test: "--acceptance-go-client-only-fast-group-1"
@@ -750,6 +758,8 @@ jobs:
           namespace: semitechnologies
           connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
           expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
+      - name: Load test image
+        uses: ./.github/actions/load-test-image
       - name: Acceptance tests
         env:
           REPLICATION_GRPC_ENABLED: ${{ matrix.grpc_replication || '' }}
@@ -757,6 +767,7 @@ jobs:
   Acceptance-Tests-4-cores:
     name: acceptance large (${{ matrix.name }})
     runs-on: ubicloud-standard-4-ubuntu-2404
+    needs: Build-Test-Image
     if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
     permissions:
       contents: read
@@ -765,21 +776,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: "replica-slow"
-            test: "--acceptance-only-replica-replication-slow"
-          - name: "replica-slow-grpc"
-            test: "--acceptance-only-replica-replication-slow"
-            grpc_replication: "true"
-          - name: "vector-single"
-            test: "--acceptance-go-client-named-vectors-single-node"
-          - name: "vector-cluster"
-            test: "--acceptance-go-client-named-vectors-cluster"
-          - name: "distributed-tasks"
-            test: "--acceptance-distributed-tasks"
-          - name: "compaction"
-            test: "--acceptance-compaction"
-          - name: "recovery"
-            test: "--acceptance-recovery"
+          - name: "named-vectors"
+            test: "--acceptance-go-client-named-vectors"
+          - name: "compaction-recovery-distributed-tasks"
+            test: "--acceptance-compaction-recovery-distributed-tasks"
           - name: "self-recovery"
             test: "--acceptance-self-recovery"
     steps:
@@ -793,6 +793,8 @@ jobs:
           namespace: semitechnologies
           connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
           expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
+      - name: Load test image
+        uses: ./.github/actions/load-test-image
       - name: Determine retry max_attempts value
         env:
           MATRIX_TEST: ${{ matrix.name }}
@@ -802,27 +804,17 @@ jobs:
           else
             echo "retry_max_attempts=1" >> $GITHUB_ENV
           fi
-      - name: Determine timeout for test
-        env:
-          MATRIX_TEST: ${{ matrix.name }}
-        run: |
-          if [[ "$MATRIX_TEST" == "replica-slow" || "$MATRIX_TEST" == "replica-slow-grpc" || "$MATRIX_TEST" == "recovery" || "$MATRIX_TEST" == "self-recovery" || "$MATRIX_TEST" == "distributed-tasks" || "$MATRIX_TEST" == "compaction" ]]; then
-            echo "test_timeout_minutes=45" >> $GITHUB_ENV
-          else
-            echo "test_timeout_minutes=15" >> $GITHUB_ENV
-          fi
       - name: Acceptance tests Large
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
-        env:
-          REPLICATION_GRPC_ENABLED: ${{ matrix.grpc_replication || '' }}
         with:
-          timeout_minutes: ${{ env.test_timeout_minutes }}
+          timeout_minutes: 45
           max_attempts: ${{ env.retry_max_attempts }}
           command: ./test/run.sh ${{ matrix.test }}
           on_retry_command: ./test/run.sh --cleanup
   Acceptance-With-License-Tests:
     name: acceptance with license (${{ matrix.name }})
     runs-on: ubicloud-standard-4-ubuntu-2404
+    needs: Build-Test-Image
     # Forks and Dependabot cannot read WEAVIATE_LICENSE_KEY.
     if: ${{ (github.event_name != 'push' || github.ref_type != 'branch') && !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
     permissions:
@@ -846,6 +838,8 @@ jobs:
           namespace: semitechnologies
           connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
           expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
+      - name: Load test image
+        uses: ./.github/actions/load-test-image
       - name: Acceptance tests with license
         timeout-minutes: 45
         env:
@@ -854,6 +848,7 @@ jobs:
   Acceptance-Reindex-Tests:
     name: reindex (${{ matrix.name }})
     runs-on: ubicloud-standard-4-ubuntu-2404
+    needs: Build-Test-Image
     if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
     permissions:
       contents: read
@@ -864,28 +859,14 @@ jobs:
         include:
           - name: "multinode"
             test: "--acceptance-reindex-multinode"
-          - name: "multinode-aj"
-            test: "--acceptance-reindex-multinode-aj"
-          - name: "multinode-rm"
-            test: "--acceptance-reindex-multinode-rm"
-          - name: "multinode-restart-a"
-            test: "--acceptance-reindex-multinode-restart-a"
-          - name: "multinode-restart-b"
-            test: "--acceptance-reindex-multinode-restart-b"
-          - name: "multinode-scale"
-            test: "--acceptance-reindex-multinode-scale"
-          - name: "multinode-changetok"
-            test: "--acceptance-reindex-multinode-changetok"
-          - name: "multinode-postops"
-            test: "--acceptance-reindex-multinode-postops"
+          - name: "multinode-restart"
+            test: "--acceptance-reindex-multinode-restart"
+          - name: "multinode-finalizing-changetok-postops"
+            test: "--acceptance-reindex-multinode-finalizing-changetok-postops"
           - name: "singlenode"
             test: "--acceptance-reindex-singlenode"
-          - name: "concurrent"
-            test: "--acceptance-reindex-concurrent"
-          - name: "mt"
-            test: "--acceptance-reindex-mt"
-          - name: "backup"
-            test: "--acceptance-reindex-backup"
+          - name: "mt-concurrent-backup-aj"
+            test: "--acceptance-reindex-mt-concurrent-backup-aj"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
@@ -897,6 +878,8 @@ jobs:
           namespace: semitechnologies
           connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
           expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
+      - name: Load test image
+        uses: ./.github/actions/load-test-image
       - name: Acceptance tests reindex
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
         with:
@@ -909,24 +892,13 @@ jobs:
           command: ./test/run.sh ${{ matrix.test }}
           on_retry_command: ./test/run.sh --cleanup
   Acceptance-Backup-Dedupe-Tests:
-    name: backup-dedupe (${{ matrix.name }})
+    name: backup-dedupe
     runs-on: ubicloud-standard-4-ubuntu-2404
+    needs: Build-Test-Image
     if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
     permissions:
       contents: read
       id-token: write  # Docker Hub OIDC login
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: "dedupe"
-            test: "--acceptance-backup-dedupe"
-          - name: "cross-version"
-            test: "--acceptance-backup-dedupe-cross-version"
-          - name: "incremental"
-            test: "--acceptance-backup-dedupe-incremental"
-          - name: "misc"
-            test: "--acceptance-backup-dedupe-misc"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
@@ -938,18 +910,21 @@ jobs:
           namespace: semitechnologies
           connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
           expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
+      - name: Load test image
+        uses: ./.github/actions/load-test-image
       - name: Acceptance tests backup dedupe
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
         with:
-          # 3-node + MinIO testcontainer suites under -race; the cross-version
-          # entry additionally pulls a 1.34.0 release image.
-          timeout_minutes: 45
+          # The suites start 3 nodes and MinIO, and the cross-version test also pulls
+          # a 1.34.0 release image. test/run.sh gives go test 60m.
+          timeout_minutes: 65
           max_attempts: 1
-          command: ./test/run.sh ${{ matrix.test }}
+          command: ./test/run.sh --acceptance-backup-dedupe
           on_retry_command: ./test/run.sh --cleanup
   Acceptance-DropVectorIndex-Tests:
     name: drop-vector-index (${{ matrix.name }})
     runs-on: ubicloud-standard-4-ubuntu-2404
+    needs: Build-Test-Image
     if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
     permissions:
       contents: read
@@ -958,10 +933,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: "cluster"
-            test: "--acceptance-drop-vector-index-cluster"
-          - name: "async-indexing"
-            test: "--acceptance-drop-vector-index-async-indexing"
+          - name: "cluster-async-indexing"
+            test: "--acceptance-drop-vector-index-cluster-async-indexing"
           - name: "restarts"
             test: "--acceptance-drop-vector-index-restarts"
     steps:
@@ -975,10 +948,12 @@ jobs:
           namespace: semitechnologies
           connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
           expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
+      - name: Load test image
+        uses: ./.github/actions/load-test-image
       - name: Acceptance tests drop-vector-index
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
         with:
-          timeout_minutes: 30
+          timeout_minutes: 45
           max_attempts: 1
           command: ./test/run.sh ${{ matrix.test }}
           on_retry_command: ./test/run.sh --cleanup

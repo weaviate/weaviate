@@ -12,36 +12,20 @@
 package test
 
 import (
-	"context"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	clschema "github.com/weaviate/weaviate/client/schema"
 	"github.com/weaviate/weaviate/entities/models"
-	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 )
 
 func TestGetClassWithConsistency(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-
-	// 3 Node cluster so that we can verify that the proxy to leader feature work
-	compose, err := docker.New().WithWeaviateCluster(3).
-		WithText2VecModel2Vec().
-		Start(ctx)
-	require.Nil(t, err)
-	defer func() {
-		if err := compose.Terminate(ctx); err != nil {
-			t.Fatalf("failed to terminate test containers: %v", err)
-		}
-	}()
-
+	// a 3-node cluster, to verify that the proxy to the leader works
+	compose := defaultCluster.Use(t)
 	helper.SetupClient(compose.GetWeaviateNode2().URI())
-	defer helper.ResetClient()
 
 	className := t.Name()
 
@@ -54,7 +38,7 @@ func TestGetClassWithConsistency(t *testing.T) {
 	}
 
 	params := clschema.NewSchemaObjectsCreateParams().WithObjectClass(c)
-	_, err = helper.Client(t).Schema.SchemaObjectsCreate(params, nil)
+	_, err := helper.Client(t).Schema.SchemaObjectsCreate(params, nil)
 	assert.Nil(t, err)
 
 	truePtr := true
