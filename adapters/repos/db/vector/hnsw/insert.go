@@ -14,8 +14,10 @@ package hnsw
 import (
 	"context"
 	"encoding/binary"
+	stderrors "errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/pkg/errors"
@@ -280,6 +282,9 @@ func (h *hnsw) AddMultiBatch(ctx context.Context, docIDs []uint64, vectors [][][
 	}
 	if len(docIDs) == 0 {
 		return errors.Errorf("addMultiBatch called with empty lists")
+	}
+	if slices.ContainsFunc(vectors, isEmptyMultiVector) {
+		return h.addMultiBatchSkippingEmpty(ctx, docIDs, vectors)
 	}
 
 	if h.muvera.Load() {
@@ -575,6 +580,33 @@ func (h *hnsw) publishNode(id uint64, node *vertex, vector []float32) error {
 
 func (h *hnsw) Add(ctx context.Context, id uint64, vector []float32) error {
 	return h.AddBatch(ctx, []uint64{id}, [][]float32{vector})
+}
+
+func isEmptyMultiVector(doc [][]float32) bool {
+	return len(doc) == 0 || slices.ContainsFunc(doc, func(token []float32) bool { return len(token) == 0 })
+}
+
+// addMultiBatchSkippingEmpty indexes the valid documents and returns an error
+// naming the others. The queue discards a batch that fails this way, so
+// refusing the whole batch would drop its valid documents.
+func (h *hnsw) addMultiBatchSkippingEmpty(ctx context.Context, docIDs []uint64, vectors [][][]float32) error {
+	var (
+		validIDs  []uint64
+		validVecs [][][]float32
+		errs      []error
+	)
+	for i, doc := range vectors {
+		if isEmptyMultiVector(doc) {
+			errs = append(errs, errors.Errorf("multi-vector of doc %d has no tokens or an empty token", docIDs[i]))
+			continue
+		}
+		validIDs = append(validIDs, docIDs[i])
+		validVecs = append(validVecs, doc)
+	}
+	if len(validIDs) > 0 {
+		errs = append(errs, h.AddMultiBatch(ctx, validIDs, validVecs))
+	}
+	return stderrors.Join(errs...)
 }
 
 func (h *hnsw) AddMulti(ctx context.Context, id uint64, vector [][]float32) error {
