@@ -151,6 +151,10 @@ func (e *Explorer) GetClass(ctx context.Context,
 		return nil, errors.Wrap(err, "cursor api: invalid 'after' parameter")
 	}
 
+	if err := validateGroupBy(params.GroupBy); err != nil {
+		return nil, errors.Wrap(err, "invalid 'groupBy' parameter")
+	}
+
 	// When boost is set, overfetch to give boost room to reorder results.
 	// The candidate pool size is controlled by boost.Depth (per-query) with
 	// a default of QueryBoostDefaultDepth. Capped at QueryMaximumResults.
