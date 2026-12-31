@@ -15,14 +15,18 @@ inputs:
   save-cache:
     description: >
       Whether to also save the cache when its key is missing. The first job to
-      save wins the key for every job, so set this only for a job that builds
-      the server packages with -race.
+      save wins the key for every job on its runner image. Set this only for a
+      job that builds with -race what those jobs should find in the cache.
     required: false
     default: 'false'
   download-modules:
     description: Whether to pre-download modules (with retry) after setup
     required: false
     default: 'true'
+outputs:
+  saves-cache:
+    description: Whether this job saves the cache when it succeeds
+    value: ${{ inputs.cache == 'true' && inputs.save-cache == 'true' && steps.save.outputs.cache-hit != 'true' }}
 runs:
   using: composite
   steps:
@@ -37,16 +41,23 @@ runs:
       shell: bash
       env:
         GO_VERSION: ${{ steps.go.outputs.go-version }}
-      run: echo "prefix=go-race-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS}-${GO_VERSION}-" >> "$GITHUB_OUTPUT"
+        GO_MOD_HASH: ${{ hashFiles('go.mod') }}
+      # A saved cache is never overwritten, so raise v2 when a saving job builds more.
+      # Until a job saves the new key, the prefix still finds the older cache.
+      run: |
+        prefix="go-race-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS}-${GO_VERSION}-"
+        echo "prefix=${prefix}" >> "$GITHUB_OUTPUT"
+        echo "key=${prefix}v2-${GO_MOD_HASH}" >> "$GITHUB_OUTPUT"
     # No restore-keys here: a saved cache would carry over every older module.
     - name: Restore Go cache, save it if missing
       if: ${{ inputs.cache == 'true' && inputs.save-cache == 'true' }}
+      id: save
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
       with:
         path: |
           ~/go/pkg/mod
           ~/.cache/go-build
-        key: ${{ steps.cache.outputs.prefix }}${{ hashFiles('go.mod') }}
+        key: ${{ steps.cache.outputs.key }}
     - name: Restore Go cache
       if: ${{ inputs.cache == 'true' && inputs.save-cache != 'true' }}
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
@@ -54,7 +65,7 @@ runs:
         path: |
           ~/go/pkg/mod
           ~/.cache/go-build
-        key: ${{ steps.cache.outputs.prefix }}${{ hashFiles('go.mod') }}
+        key: ${{ steps.cache.outputs.key }}
         restore-keys: ${{ steps.cache.outputs.prefix }}
     - name: Pre-download Go modules (with retry)
       if: ${{ inputs.download-modules == 'true' }}
