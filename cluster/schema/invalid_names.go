@@ -22,9 +22,9 @@ import (
 	entSchema "github.com/weaviate/weaviate/entities/schema"
 )
 
-// refuseInvalidNames refuses a command that adds an invalid class, shard, tenant or property
-// name, which would become a directory name, or a null property, which panics at the next
-// start. Whoever reaches the RAFT port can send a command no handler has checked.
+// refuseInvalidNames refuses a command that names two classes, adds a null property, which
+// panics at the next start, or adds an invalid name, which would become a directory name.
+// Whoever reaches the RAFT port can send a command no handler has checked.
 func (s *SchemaManager) refuseInvalidNames(req *command.ApplyRequest) error {
 	var err error
 	switch req.Type {
@@ -44,6 +44,14 @@ func (s *SchemaManager) refuseInvalidNames(req *command.ApplyRequest) error {
 		}
 	case command.ApplyRequest_TYPE_ADD_TENANT:
 		err = checkTenantNames(req)
+	case command.ApplyRequest_TYPE_ADD_REPLICA_TO_SHARD,
+		command.ApplyRequest_TYPE_DELETE_REPLICA_FROM_SHARD,
+		command.ApplyRequest_TYPE_REPLICATION_REPLICATE_ADD_REPLICA_TO_SHARD,
+		command.ApplyRequest_TYPE_UPDATE_SHARD_STATUS:
+		sub := struct{ Class string }{}
+		if err = json.Unmarshal(req.SubCommand, &sub); err == nil {
+			err = checkSameClass(req.Class, sub.Class)
+		}
 	default:
 		return nil
 	}
@@ -61,10 +69,8 @@ func checkNewClassNames(req *command.ApplyRequest) error {
 	if sub.Class == nil {
 		return fmt.Errorf("nil class")
 	}
-	// The apply stores the class under the subcommand's name, but PreApplyFilter and
-	// RestoreClassDir read the command's.
-	if sub.Class.Class != req.Class {
-		return fmt.Errorf("command names class %q but carries class %q", req.Class, sub.Class.Class)
+	if err := checkSameClass(req.Class, sub.Class.Class); err != nil {
+		return err
 	}
 	if _, err := entSchema.ValidateQualifiedClassName(req.Class); err != nil {
 		return err
@@ -100,12 +106,25 @@ func checkUpdatedClass(req *command.ApplyRequest) error {
 	if sub.Class == nil {
 		return fmt.Errorf("nil class")
 	}
+	if err := checkSameClass(req.Class, sub.Class.Class); err != nil {
+		return err
+	}
 	if sub.State != nil {
 		if err := sub.State.ValidateShardNames(); err != nil {
 			return err
 		}
 	}
 	return checkNoNilProperty(sub.Class.Properties)
+}
+
+// checkSameClass refuses a command whose subcommand names another class. The leader checks
+// the command's class, but the apply can change the subcommand's. A replica command's apply
+// changes the schema of the first and the shards of the second.
+func checkSameClass(commandClass, subCommandClass string) error {
+	if subCommandClass != commandClass {
+		return fmt.Errorf("command names class %q but carries class %q", commandClass, subCommandClass)
+	}
+	return nil
 }
 
 // checkMergedProperties checks the names the class does not hold, which the apply adds.

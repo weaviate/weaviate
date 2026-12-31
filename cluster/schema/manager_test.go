@@ -1182,7 +1182,7 @@ func TestSchemaManager_PreApplyFilter_VectorConfigRemovalGate(t *testing.T) {
 		{
 			name:    "unknown class is left for the apply to reject",
 			class:   "Other",
-			updated: withVectors("keep"),
+			updated: &models.Class{Class: "Other", VectorConfig: map[string]models.VectorConfig{"keep": hnsw}},
 			reject:  fmt.Errorf("should not be reached"),
 		},
 		{
