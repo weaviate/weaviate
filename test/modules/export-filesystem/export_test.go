@@ -190,7 +190,7 @@ func TestExport_ConcurrentExport(t *testing.T) {
 	require.NoError(t, err)
 
 	// Immediately start a second export — should get 409 (already active)
-	_, err = exporttest.CreateExport(t, backend, exportIDB, []string{classNameB})
+	_, err = exporttest.TryCreateExport(t, backend, exportIDB, []string{classNameB})
 	if err != nil {
 		require.Contains(t, err.Error(), "409",
 			"concurrent export should be rejected with 409, got: %v", err)

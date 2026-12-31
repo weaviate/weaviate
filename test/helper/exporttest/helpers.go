@@ -12,7 +12,9 @@
 package exporttest
 
 import (
+	"errors"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/weaviate/weaviate/client/export"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/test/helper"
+	ucexport "github.com/weaviate/weaviate/usecases/export"
 )
 
 func CreateExport(t *testing.T, backend, exportID string, include []string) (*export.ExportCreateOK, error) {
@@ -31,16 +34,8 @@ func CreateExport(t *testing.T, backend, exportID string, include []string) (*ex
 
 func CreateExportWithAuth(t *testing.T, backend, exportID string, include []string, auth runtime.ClientAuthInfoWriter) (*export.ExportCreateOK, error) {
 	t.Helper()
-	fileFormat := models.ExportCreateRequestFileFormatParquet
-	params := export.NewExportCreateParams().
-		WithBackend(backend).
-		WithBody(&models.ExportCreateRequest{
-			ID:         &exportID,
-			Include:    include,
-			FileFormat: &fileFormat,
-		})
 	t.Logf("Creating export with ID: %s, backend: %s, include: %v", exportID, backend, include)
-	return helper.Client(t).Export.ExportCreate(params, auth)
+	return createExport(t, exportCreateParams(backend, exportID, include), auth)
 }
 
 // CreateExportRaw creates an export using a raw ExportCreateRequest body,
@@ -50,7 +45,59 @@ func CreateExportRaw(t *testing.T, backend string, body *models.ExportCreateRequ
 	params := export.NewExportCreateParams().
 		WithBackend(backend).
 		WithBody(body)
-	return helper.Client(t).Export.ExportCreate(params, nil)
+	return createExport(t, params, nil)
+}
+
+// TryCreateExport sends a single request, for tests that expect the 409 on which
+// CreateExport retries.
+func TryCreateExport(t *testing.T, backend, exportID string, include []string) (*export.ExportCreateOK, error) {
+	t.Helper()
+	return helper.Client(t).Export.ExportCreate(exportCreateParams(backend, exportID, include), nil)
+}
+
+func exportCreateParams(backend, exportID string, include []string) *export.ExportCreateParams {
+	fileFormat := models.ExportCreateRequestFileFormatParquet
+	return export.NewExportCreateParams().
+		WithBackend(backend).
+		WithBody(&models.ExportCreateRequest{
+			ID:         &exportID,
+			Include:    include,
+			FileFormat: &fileFormat,
+		})
+}
+
+// createExport retries while a node is still busy with an earlier export. An export
+// reports its final status before its nodes accept the next one.
+func createExport(t *testing.T, params *export.ExportCreateParams, auth runtime.ClientAuthInfoWriter) (*export.ExportCreateOK, error) {
+	t.Helper()
+
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		resp, err := helper.Client(t).Export.ExportCreate(params, auth)
+		busy := alreadyActiveMessage(err)
+		if busy == "" || time.Now().After(deadline) {
+			return resp, err
+		}
+		t.Logf("Retrying export with ID %s: %s", *params.Body.ID, busy)
+		// Another node may have accepted the refused attempt and still be deleting its
+		// snapshots. A retry with the same ID fails if it finds them.
+		time.Sleep(2 * time.Second)
+	}
+}
+
+// alreadyActiveMessage returns the server's message if err is the 409 of a node busy with
+// another export. For any other err, such as the 409 for a used ID, it returns "".
+func alreadyActiveMessage(err error) string {
+	var conflict *export.ExportCreateConflict
+	if !errors.As(err, &conflict) || conflict.Payload == nil {
+		return ""
+	}
+	for _, e := range conflict.Payload.Error {
+		if strings.Contains(e.Message, ucexport.ErrExportAlreadyActive.Error()) {
+			return e.Message
+		}
+	}
+	return ""
 }
 
 func ExportStatus(t *testing.T, backend, exportID string) (*export.ExportStatusOK, error) {
