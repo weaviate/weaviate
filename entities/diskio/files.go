@@ -156,6 +156,12 @@ func GetDirSize(dirPath string) (uint64, error) {
 	return totalSize, err
 }
 
+// IsPathElement reports whether name is one path element, so that joining it to
+// a directory names an entry directly inside that directory.
+func IsPathElement(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\\x00")
+}
+
 // SanitizeFilePathJoin joins a root path and a relative file path, ensuring that the resulting path is within the root
 // path. It assumes that the relativeFilePath is attacker controlled.
 func SanitizeFilePathJoin(rootPath string, relativeFilePath string) (string, error) {

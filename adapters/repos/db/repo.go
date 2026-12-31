@@ -304,8 +304,8 @@ func (db *DB) scanStartupProgress(classNames []string) (loaded, total int64) {
 
 // localShardsToLoad returns the number of local shards that count toward eager
 // startup loading for the given class: the shards its namespace state and their
-// own activity status agree should be open. A class whose shards none of the
-// loading paths will open must not be counted, or progress never completes.
+// own activity status agree should be open. A class NewIndex refused is counted
+// too, so progress then never completes.
 func (db *DB) localShardsToLoad(className string) int64 {
 	count, err := db.DesiredOpenLocalShardCount(className)
 	if err != nil {
@@ -747,6 +747,9 @@ func (db *DB) DropOrphanedClass(className schema.ClassName) (collided bool, err 
 		return collided, err
 	}
 
+	if err := checkDirName("class", className.String()); err != nil {
+		return false, err
+	}
 	// The caller knows the class was ours; only the directory knows the path is.
 	path := filepath.Join(db.config.RootPath, indexID(className))
 	if !hasShardStore(path) {

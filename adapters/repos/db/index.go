@@ -56,6 +56,7 @@ import (
 	"github.com/weaviate/weaviate/entities/backup"
 	"github.com/weaviate/weaviate/entities/concurrency"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
+	"github.com/weaviate/weaviate/entities/diskio"
 	"github.com/weaviate/weaviate/entities/dto"
 	"github.com/weaviate/weaviate/entities/errorcompounder"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
@@ -458,6 +459,13 @@ func NewIndex(
 	asyncIndexingEnabled bool,
 	tenantsManager schemaUC.TenantsActivityManager,
 ) (*Index, error) {
+	if err := checkDirName("class", cfg.ClassName.String()); err != nil {
+		return nil, fmt.Errorf("create new index: %w", err)
+	}
+	if err := checkPropertyNames(class.Properties...); err != nil {
+		return nil, fmt.Errorf("create new index: collection %s can only be deleted: %w", class.Class, err)
+	}
+
 	err := tokenizer.AddCustomDict(class.Class, invertedIndexConfig.TokenizerUserDict)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to create new index")
@@ -616,6 +624,14 @@ func (i *Index) initAndStoreShards(ctx context.Context, class *models.Class,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to read sharding state: %w", err)
+	}
+
+	// Every name is checked before any shard opens, because nothing closes the
+	// opened ones when this returns an error.
+	for _, shard := range localShards {
+		if err := checkShardName(shard.name); err != nil {
+			return fmt.Errorf("index %s stays closed until the tenant is deleted and this node restarts: %w", i.ID(), err)
+		}
 	}
 
 	// db.indices does not receive this Index until every one of its shards has
@@ -1071,7 +1087,9 @@ func (i *Index) shouldRecoverShardFromPeer(ctx context.Context, shardName string
 }
 
 // checkShardName refuses a name no shard can have. A request from another node
-// can carry any name, and the name becomes a directory inside the index.
+// can carry any name, and the name becomes a directory inside the index. It also
+// refuses "<shard>.recovering", which checkDirName accepts. No shard it refuses is
+// opened, but an open index can delete one, because that needs only checkDirName.
 func checkShardName(shardName string) error {
 	if err := schema.ValidateTenantName(shardName); err != nil {
 		return fmt.Errorf("invalid shard name %q: %w", shardName, err)
@@ -1084,6 +1102,25 @@ func checkShardName(shardName string) error {
 func checkOpID(opID string) error {
 	if err := schema.ValidateTenantName(opID); err != nil {
 		return fmt.Errorf("invalid op ID %q: %w", opID, err)
+	}
+	return nil
+}
+
+// checkDirName refuses a class, shard or property name that would lead out of the
+// directory it is joined to. A snapshot, or an entry an older leader appended, can
+// hold one.
+func checkDirName(kind, name string) error {
+	if !diskio.IsPathElement(name) {
+		return fmt.Errorf("invalid %s name %q: not a single path element", kind, name)
+	}
+	return nil
+}
+
+func checkPropertyNames(props ...*models.Property) error {
+	for _, prop := range props {
+		if err := checkDirName("property", prop.Name); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -1383,6 +1420,10 @@ func (i *Index) pinLoadedShard(name string, shard ShardLike) (release func(), ok
 }
 
 func (i *Index) addProperty(ctx context.Context, props ...*models.Property) error {
+	if err := checkPropertyNames(props...); err != nil {
+		return fmt.Errorf("extend index %s: %w", i.ID(), err)
+	}
+
 	eg := enterrors.NewErrorGroupWrapper(i.logger)
 	eg.SetLimit(_NUMCPU)
 
@@ -1413,6 +1454,10 @@ func (i *Index) addProperty(ctx context.Context, props ...*models.Property) erro
 }
 
 func (i *Index) updateProperty(ctx context.Context, property *models.Property) error {
+	if err := checkPropertyNames(property); err != nil {
+		return fmt.Errorf("update index %s: %w", i.ID(), err)
+	}
+
 	eg := enterrors.NewErrorGroupWrapper(i.logger)
 	eg.SetLimit(_NUMCPU)
 
@@ -4480,7 +4525,10 @@ func (i *Index) dropShards(names []string) error {
 	)
 
 	for _, name := range names {
-		name := name
+		if err := checkDirName("shard", name); err != nil {
+			ec.Add(err)
+			continue
+		}
 		eg.Go(func() error {
 			i.backupLock.RLock(name)
 			defer i.backupLock.RUnlock(name)
