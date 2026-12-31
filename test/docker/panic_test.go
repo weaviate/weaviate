@@ -21,6 +21,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
+
+	"github.com/weaviate/weaviate/test/docker/serverlog"
 )
 
 type fakeContainer struct {
@@ -46,9 +48,10 @@ func (f *fakeContainer) Terminate(context.Context, ...testcontainers.TerminateOp
 	return nil
 }
 
-func TestTerminateReportsPanic(t *testing.T) {
+func TestTerminateReportsPanicAndRace(t *testing.T) {
 	const jsonLine = `{"level":"info","msg":"serving"}` + "\n"
 	const trace = "panic: boom\n\ngoroutine 7 [running]:\n"
+	const race = "==================\nWARNING: DATA RACE\nRead at 0x00c0 by goroutine 7:\n  main.read()\n"
 	errLogs := errors.New("logs unavailable")
 	errStop := errors.New("stop failed")
 
@@ -63,14 +66,14 @@ func TestTerminateReportsPanic(t *testing.T) {
 		wantText  string
 	}{
 		{name: "clean log", logs: jsonLine},
-		{name: "panic", logs: jsonLine + trace, wantErr: errNodePanicked, wantText: trace},
-		{name: "fatal error", logs: "fatal error: concurrent map writes\n", wantErr: errNodePanicked, wantText: "concurrent map writes"},
-		{name: "node started again after the panic", logs: trace + strings.Repeat(jsonLine, 2*panicTraceLines), wantErr: errNodePanicked, wantText: trace},
-		{name: "last line without a newline", logs: jsonLine + "panic: boom", wantErr: errNodePanicked, wantText: "panic: boom"},
+		{name: "panic", logs: jsonLine + trace, wantErr: serverlog.ErrPanic, wantText: trace},
+		{name: "data race", logs: jsonLine + race, wantErr: serverlog.ErrDataRace, wantText: "main.read"},
+		{name: "fatal error", logs: "fatal error: concurrent map writes\n", wantErr: serverlog.ErrPanic, wantText: "concurrent map writes"},
+		{name: "last line without a newline", logs: jsonLine + "panic: boom", wantErr: serverlog.ErrPanic, wantText: "panic: boom"},
 		{name: "recovered panic inside a log entry", logs: `{"level":"error","msg":"Recovered from panic: boom"}` + "\n"},
 		{name: "panic in another container", container: MinIO, logs: trace},
 		{name: "unreadable log", logsErr: errLogs, wantErr: errLogs},
-		{name: "panic while stopping", logs: jsonLine, stopLogs: trace, wantErr: errNodePanicked, wantText: trace},
+		{name: "panic while stopping", logs: jsonLine, stopLogs: trace, wantErr: serverlog.ErrPanic, wantText: trace},
 		{name: "failed stop", logs: jsonLine, stopErr: errStop, wantErr: errStop},
 		{name: "panic and a failed stop", logs: trace, stopErr: errStop, wantErr: errStop, wantText: trace},
 	}
@@ -100,4 +103,14 @@ func TestTerminateReportsPanic(t *testing.T) {
 			require.ErrorContains(t, err, tt.wantText)
 		})
 	}
+}
+
+func TestReplaceNodeWithEnvReportsRace(t *testing.T) {
+	t.Setenv("TEST_WEAVIATE_IMAGE", "unused")
+	old := &fakeContainer{logs: "WARNING: DATA RACE\nRead at 0x00c0 by goroutine 7:\n  main.read()\n"}
+	d := &DockerCompose{dataVolumes: true, containers: []*DockerContainer{{name: Weaviate0, container: old}}}
+
+	err := d.ReplaceNodeWithEnv(t.Context(), 0, nil)
+	require.ErrorIs(t, err, serverlog.ErrDataRace)
+	require.False(t, old.terminated)
 }

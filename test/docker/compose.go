@@ -79,6 +79,7 @@ import (
 	modopenai "github.com/weaviate/weaviate/modules/text2vec-openai"
 	modvoyageai "github.com/weaviate/weaviate/modules/text2vec-voyageai"
 	modweaviateembed "github.com/weaviate/weaviate/modules/text2vec-weaviate"
+	"github.com/weaviate/weaviate/test/docker/serverlog"
 )
 
 const (
@@ -1303,7 +1304,7 @@ func (d *Compose) startCluster(ctx context.Context, size int, settings map[strin
 				}
 				return c, nil
 			}
-			if errors.Is(err, errNodePanicked) {
+			if errors.Is(err, serverlog.ErrPanic) || errors.Is(err, serverlog.ErrDataRace) {
 				return nil, fmt.Errorf("startCluster[%s]: %w", hostname, err)
 			}
 			lastErr = err

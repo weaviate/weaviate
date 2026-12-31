@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/test/docker"
+	"github.com/weaviate/weaviate/test/docker/serverlog"
 )
 
 // TestFailToBoot covers cross-field env-var validation that runs before
@@ -64,6 +65,8 @@ func TestFailToBoot(t *testing.T) {
 				}
 			})
 			require.Error(t, err, "container should fail to boot")
+			assert.NotErrorIs(t, err, serverlog.ErrPanic)
+			assert.NotErrorIs(t, err, serverlog.ErrDataRace)
 			assert.Contains(t, err.Error(), tc.expectIn,
 				"failure should mention %q, got: %v", tc.expectIn, err)
 		})

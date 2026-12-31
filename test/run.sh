@@ -212,6 +212,7 @@ function main() {
 
   # Jump to root directory
   cd "$( dirname "${BASH_SOURCE[0]}" )"/..
+  repo_root=$PWD
 
   echo "INFO: In directory $PWD"
 
@@ -260,16 +261,18 @@ function main() {
 
       echo_green "Start up weaviate and backing dbs in docker-compose..."
       echo "This could take some time..."
+      local server_flag=""
       if $run_acceptance_only_authz || $run_acceptance_only_python
       then
-        tools/test/run_ci_server.sh --with-auth
+        server_flag=--with-auth
       elif $run_acceptance_only_fast_group_1 || $run_acceptance_only_mcp \
         || $run_acceptance_tests || $run_all_tests
       then
-        tools/test/run_ci_server.sh --with-mcp
-      else
-        tools/test/run_ci_server.sh
+        server_flag=--with-mcp
       fi
+      # The check runs on exit, so that a failing test does not skip it.
+      trap "check_shared_servers $server_flag" EXIT
+      tools/test/run_ci_server.sh $server_flag
     fi
 
     if $run_acceptance_only_authz || $run_acceptance_only_fast_group_1 \
@@ -342,19 +345,7 @@ function main() {
     ns_exit=$?
     set -e
 
-    # Stop first, so the logs also hold a panic during shutdown.
-    docker compose -f docker-compose-namespaces-test.yml stop || ns_exit=1
-
-    # Docker restarts a node that panics, so pytest can pass and --tail can miss the trace.
-    for node in weaviate-ns-1 weaviate-ns-2 weaviate-ns-3; do
-      if ! node_log=$(docker compose -f docker-compose-namespaces-test.yml logs --no-color --no-log-prefix "$node"); then
-        echo "python-namespaces: cannot read log of $node" >&2
-        ns_exit=1
-      elif grep -E -A 200 '^(panic|fatal error): ' <<<"$node_log"; then
-        echo "python-namespaces: $node panicked" >&2
-        ns_exit=1
-      fi
-    done
+    check_server_logs docker-compose-namespaces-test.yml weaviate-ns-1 weaviate-ns-2 weaviate-ns-3 || ns_exit=1
     if [ $ns_exit -ne 0 ]; then
       docker compose -f docker-compose-namespaces-test.yml logs --tail=200 || true
     fi
@@ -517,6 +508,35 @@ function main() {
     run_acceptance_backup_crafted_archive
   fi
   echo "Done!"
+}
+
+# check_server_logs stops the given services of a docker compose file, and fails
+# if the log of one holds a panic or a data race. Docker restarts a server that
+# panics, so the tests can pass. It stops them first because shutdown can panic too.
+function check_server_logs() {
+  local compose_file="$1"
+  shift
+  local service failed=0
+  docker compose -f "$compose_file" stop "$@" || failed=1
+  for service in "$@"; do
+    docker compose -f "$compose_file" logs --no-color --no-log-prefix "$service" \
+      | go run ./test/docker/serverlog/check "$service" || failed=1
+  done
+  return $failed
+}
+
+# check_shared_servers runs when the script exits, and turns a passing run into a
+# failing one if check_server_logs fails. $1 is the flag run_ci_server.sh got.
+function check_shared_servers() {
+  local exit_code=$?
+  cd "$repo_root"
+  echo_green "Check the logs of the shared servers..."
+  check_server_logs docker-compose-test.yml weaviate || exit_code=1
+  case "${1:-}" in
+    --with-auth) check_server_logs docker-compose-auth-test.yml weaviate-auth || exit_code=1 ;;
+    --with-mcp) check_server_logs docker-compose-mcp-test.yml weaviate-mcp || exit_code=1 ;;
+  esac
+  exit $exit_code
 }
 
 function build_docker_image_for_tests() {
