@@ -282,9 +282,9 @@ func (s *Scheduler) Status(ctx context.Context, principal *models.Principal, bac
 	// Promote: if all nodes reached a terminal state, persist the final
 	// metadata so future Status() calls (and Cancel()) see it directly
 	// without re-assembling from per-node files.
-	// NOTE: this may race with Participant.tryPromoteMetadata which does the
-	// same write. Both paths assemble from the same per-node status files so
-	// the result is identical — last writer wins with the same data.
+	// NOTE: this may race with Participant.tryPromoteMetadata, which also stores the
+	// outcome. Status can take a node for dead that then succeeds, and the later
+	// write wins, unless a cancel was stored first.
 	switch export.Status(assembled.Status) {
 	case export.Success, export.Failed:
 		promotedMeta := &ExportMetadata{
@@ -298,10 +298,17 @@ func (s *Scheduler) Status(ctx context.Context, principal *models.Principal, bac
 			Error:           assembled.Error,
 			ShardStatus:     assembled.ShardStatus,
 		}
-		if writeErr := writeExportMetadata(backendStore, id, bucket, path, promotedMeta, s.logger); writeErr != nil {
+		stored, writeErr := writeExportOutcome(backendStore, id, bucket, path, promotedMeta, s.logger)
+		if writeErr != nil {
 			s.logger.WithField("action", "export_status").
 				WithField("export_id", id).
 				Warnf("failed to promote assembled status to metadata: %v", writeErr)
+		} else if stored.Status == export.Canceled {
+			// Another create with this ID can have replaced the metadata authorized above.
+			if err := s.authorizer.Authorize(ctx, principal, authorization.READ, authorization.Backups(stored.Classes...)...); err != nil {
+				return nil, fmt.Errorf("authorization failed: %w", err)
+			}
+			return s.statusFromMetadata(backendStore, id, bucket, path, stored)
 		}
 	default:
 	}
@@ -391,32 +398,39 @@ func (s *Scheduler) Cancel(ctx context.Context, principal *models.Principal, bac
 		}
 		nodes = append(nodes, ni)
 	}
-	var abortErr error
-	if abortErr = s.abortAll(id, nodes); abortErr != nil {
-		s.logger.WithField("action", "export_cancel").
-			WithField("export_id", id).
-			Errorf("best-effort abort encountered errors: %v", abortErr)
-	}
-
-	cancelErrMsg := "export was canceled"
-	if abortErr != nil {
-		cancelErrMsg = fmt.Sprintf("export was canceled but some nodes could not be reached: %v", abortErr)
-	}
 	cancelMeta := &ExportMetadata{
 		ID:              id,
 		Backend:         backend,
 		Status:          export.Canceled,
-		Error:           cancelErrMsg,
+		Error:           "export was canceled",
 		Classes:         meta.Classes,
 		NodeAssignments: meta.NodeAssignments,
 		StartedAt:       meta.StartedAt,
 		CompletedAt:     time.Now().UTC(),
 	}
+	// writeExportOutcome relies on CANCELED being stored before any node stops. If
+	// this write fails, the nodes are stopped all the same.
+	writeErr := writeExportMetadata(backendStore, id, bucket, path, cancelMeta, s.logger)
+
+	if abortErr := s.abortAll(id, nodes); abortErr != nil {
+		s.logger.WithField("action", "export_cancel").
+			WithField("export_id", id).
+			Errorf("best-effort abort encountered errors: %v", abortErr)
+		cancelMeta.Error = fmt.Sprintf("export was canceled but some nodes could not be reached: %v", abortErr)
+	}
+	// An outcome that was checked before the first write can have replaced CANCELED.
 	if err := writeExportMetadata(backendStore, id, bucket, path, cancelMeta, s.logger); err != nil {
 		s.logger.WithField("action", "export_cancel").
 			WithField("export_id", id).
-			Errorf("failed to persist canceled metadata: %v", err)
-		return fmt.Errorf("export canceled but failed to persist status: %w", err)
+			Warnf("failed to store canceled metadata after stopping the nodes: %v", err)
+	} else {
+		writeErr = nil
+	}
+	if writeErr != nil {
+		s.logger.WithField("action", "export_cancel").
+			WithField("export_id", id).
+			Errorf("failed to persist canceled metadata: %v", writeErr)
+		return fmt.Errorf("export canceled but failed to persist status: %w", writeErr)
 	}
 	return nil
 }
@@ -730,7 +744,7 @@ func (s *Scheduler) startExport(ctx context.Context, backend modulecapabilities.
 		initialMeta.Status = export.Failed
 		initialMeta.Error = err.Error()
 		initialMeta.CompletedAt = time.Now().UTC()
-		if writeErr := writeExportMetadata(backend, exportID, bucket, path, initialMeta, s.logger); writeErr != nil {
+		if _, writeErr := writeExportOutcome(backend, exportID, bucket, path, initialMeta, s.logger); writeErr != nil {
 			s.logger.WithField("action", "export_commit").
 				WithField("export_id", exportID).
 				Errorf("failed to persist failure metadata: %v", writeErr)
@@ -819,6 +833,46 @@ func abortRemoteNodes(client ExportClient, logger logrus.FieldLogger, exportID s
 	return returnErr
 }
 
+// writeExportOutcome stores how an export ended, unless a cancel was stored first,
+// and returns the metadata that is then stored. Cancel stores CANCELED before it
+// stops any node, so the FAILED status of a node it stopped cannot replace it.
+// An outcome checked just before the cancel can still replace it, where its write
+// lands after Cancel's second one.
+func writeExportOutcome(
+	backend modulecapabilities.BackupBackend,
+	exportID, bucket, path string,
+	outcome *ExportMetadata,
+	logger logrus.FieldLogger,
+) (*ExportMetadata, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	stored, err := getExportMetadata(ctx, backend, exportID, bucket, path)
+	if err != nil {
+		return nil, fmt.Errorf("check whether the export was canceled: %w", err)
+	}
+	if stored.Status == export.Canceled {
+		return stored, nil
+	}
+	stored = outcome
+	err = retryMetadataWrite(exportID, logger, func(ctx context.Context, attempt int) error {
+		if attempt > 0 {
+			// A cancel can be stored between two attempts. A file that two colliding
+			// writes left unreadable is replaced.
+			current, err := getExportMetadata(ctx, backend, exportID, bucket, path)
+			if err == nil && current.Status == export.Canceled {
+				stored = current
+				return nil
+			}
+		}
+		return writeExportMetadataOnce(ctx, backend, exportID, bucket, path, outcome)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return stored, nil
+}
+
 // writeExportMetadata writes the given ExportMetadata to the storage backend
 // with retries. It uses a fresh context with a timeout so the write succeeds
 // even if the original context was canceled.
@@ -828,9 +882,17 @@ func writeExportMetadata(
 	metadata *ExportMetadata,
 	logger logrus.FieldLogger,
 ) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	return retryMetadataWrite(exportID, logger, func(ctx context.Context, _ int) error {
+		return writeExportMetadataOnce(ctx, backend, exportID, bucket, path, metadata)
+	})
+}
 
+func writeExportMetadataOnce(
+	ctx context.Context,
+	backend modulecapabilities.BackupBackend,
+	exportID, bucket, path string,
+	metadata *ExportMetadata,
+) error {
 	// Ensure CompletedAt is always set for terminal metadata so the file
 	// has a meaningful timestamp even when no node reported a completion
 	// time (e.g. all nodes crashed or the export was canceled/shut down).
@@ -847,11 +909,19 @@ func writeExportMetadata(
 	if err != nil {
 		return fmt.Errorf("marshal metadata: %w", err)
 	}
+	_, err = backend.Write(ctx, exportID, exportMetadataFile, bucket, path, newBytesReadCloser(data))
+	return err
+}
+
+// retryMetadataWrite runs write until it succeeds, up to three times.
+func retryMetadataWrite(exportID string, logger logrus.FieldLogger, write func(ctx context.Context, attempt int) error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 
 	const maxRetries = 3
+	var err error
 	for attempt := range maxRetries {
-		_, err = backend.Write(ctx, exportID, exportMetadataFile, bucket, path, newBytesReadCloser(data))
-		if err == nil {
+		if err = write(ctx, attempt); err == nil {
 			return nil
 		}
 		if attempt < maxRetries-1 {
