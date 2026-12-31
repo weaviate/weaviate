@@ -1,12 +1,17 @@
 repos:
   - repo: local
     hooks:
-      - id: gofumpt
-        name: gofumpt
-        entry: gofumpt -w
-        language: system
+      - id: go-format # one hook, because the two formatters can undo each other
+        name: goimports + golangci-lint fmt
+        entry: bash -c 'goimports -w "$@" && golangci-lint fmt "$@"' --
+        language: golang
+        # Keep both versions in sync with tools/gen-code-from-swagger.sh.
+        additional_dependencies:
+          - golang.org/x/tools/cmd/goimports@v0.1.12
+          - github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
         types: [ go ]
-        exclude: ^adapters/repos/db/lsmkv/bloomhash/murmur\.go$ # verbatim copy of bits-and-blooms/bloom
+        exclude: pb\.go$
+        require_serial: true
       - id: error groups
         name: error groups
         entry: ./tools/linter_error_groups.sh
@@ -23,7 +28,7 @@ repos:
         language: system
         types: [ go ]
   - repo: https://github.com/golangci/golangci-lint
-    # Keep in sync with .github/actions/golangci-lint/action.yml and tools/gen-code-from-swagger.sh.
+    # Keep in sync with go-format above, .github/actions/golangci-lint/action.yml and tools/gen-code-from-swagger.sh.
     rev: v2.14.0
     hooks:
       - id: golangci-lint
