@@ -49,6 +49,33 @@ var errCleanupPaused = errors.New("cleanup paused due to memory pressure")
 // short. Matches the heuristic path, which persists no attempt counter at all.
 var errCleanupAborted = errors.New("cleanup aborted")
 
+// errCleanupWaitsForCount stops a cleanup, without counting a failed attempt,
+// while a segment's count is unknown: the cleanup would shift it, see
+// cleanupReachFileName, so only a count of all segments below could compute it.
+var errCleanupWaitsForCount = errors.New("cleanup waits for an unknown object count")
+
+// cleanupWaitsForCount fails with errCleanupWaitsForCount for an unknown count
+// in the segments a cleanup decides on, see healCounts. It warns once per wait.
+func (sg *SegmentGroup) cleanupWaitsForCount(segments []Segment) error {
+	if !sg.calcCountNetAdditions {
+		return nil
+	}
+	for _, seg := range segments {
+		if countKnown(seg) {
+			continue
+		}
+		if _, err := seg.getCountNetAdditions(); err != nil {
+			if !sg.countWaitWarned.Swap(true) {
+				sg.logger.WithField("action", "lsm_cleanup").WithField("path", sg.dir).
+					Warnf("cleanup waits until the object count is computed again: %v", err)
+			}
+			return fmt.Errorf("%w: %w", errCleanupWaitsForCount, err)
+		}
+	}
+	sg.countWaitWarned.Store(false)
+	return nil
+}
+
 var (
 	cleanupDbBucketSegments       = []byte("segments")
 	cleanupDbBucketMeta           = []byte("meta")
@@ -504,6 +531,9 @@ func (c *segmentCleanerCommon) cleanupOnce(shouldAbort cyclemanager.ShouldAbortC
 		if candidateIdx == emptyIdx {
 			return false, nil
 		}
+		if c.sg.cleanupWaitsForCount(segments) != nil {
+			return false, nil
+		}
 
 		if c.sg.allocChecker != nil {
 			// allocChecker is optional
@@ -724,6 +754,9 @@ func (c *segmentCleanerCommon) cleanupOnceEditOps(shouldAbort cyclemanager.Shoul
 		}
 		idx, tmpPath, found, cerr := c.cleanPendingSegmentToTmp(segID, transformer, shouldAbort)
 		if cerr != nil {
+			if errors.Is(cerr, errCleanupWaitsForCount) {
+				return false, true, nil
+			}
 			if errors.Is(cerr, errCleanupPaused) || errors.Is(cerr, errCleanupAborted) {
 				// Memory pressure (pause) or a cycle-manager abort (e.g. shutdown):
 				// stop without bumping attempts so a transient pause/abort can't push a
@@ -819,6 +852,9 @@ func (c *segmentCleanerCommon) cleanPendingSegmentToTmp(segID string,
 	}
 	if idx == emptyIdx {
 		return emptyIdx, "", false, nil
+	}
+	if err := c.sg.cleanupWaitsForCount(segments); err != nil {
+		return emptyIdx, "", false, err
 	}
 
 	// Mirror the heuristic path's OOM guard: a rewrite produces a full copy of the
@@ -948,7 +984,21 @@ func (sg *SegmentGroup) makeKeyExistsOnUpperSegments(segments []Segment, startId
 func (sg *SegmentGroup) replaceSegment(segmentPos int, tmpSegmentPath string,
 	onCommitted func(),
 ) (*segment, error) {
-	newSegment, err := sg.preinitializeNewSegment(tmpSegmentPath, segmentPos)
+	sg.maintenanceLock.RLock()
+	paths := make([]string, len(sg.segments))
+	for i, seg := range sg.segments {
+		paths[i] = seg.getPath()
+	}
+	sg.maintenanceLock.RUnlock()
+	if err := sg.extendCleanupReach(paths...); err != nil {
+		return nil, err
+	}
+
+	count, err := sg.sumCountNetAdditions([]int{segmentPos})
+	if err != nil {
+		return nil, fmt.Errorf("precompute segment meta: %w", err)
+	}
+	newSegment, err := sg.preinitializeNewSegment(tmpSegmentPath, count)
 	if err != nil {
 		return nil, fmt.Errorf("precompute segment meta: %w", err)
 	}

@@ -30,6 +30,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringset"
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringsetrange"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
+	"github.com/weaviate/weaviate/entities/diskio"
 	"github.com/weaviate/weaviate/entities/errorcompounder"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/usecases/config"
@@ -85,6 +86,14 @@ func (sg *SegmentGroup) findCompactionCandidates() (pair []int, level uint16) {
 
 	sg.maintenanceLock.RLock()
 	defer sg.maintenanceLock.RUnlock()
+	// a merge of a segment whose count is unknown would have no count to save
+	skips := func(pos int) bool { return sg.calcCountNetAdditions && !countKnown(sg.segments[pos]) }
+	// also for a pair the unordered levels below pick, which ignore fit
+	defer func() {
+		if pair != nil && (skips(pair[0]) || skips(pair[1])) {
+			pair, level = nil, 0
+		}
+	}()
 
 	// Nothing to compact
 	if len(sg.segments) < 2 {
@@ -123,6 +132,12 @@ func (sg *SegmentGroup) findCompactionCandidates() (pair []int, level uint16) {
 		lPos = i
 		lSeg, rSeg = sg.segments[lPos], sg.segments[lPos+1]
 		lLvl, rLvl = lSeg.getLevel(), rSeg.getLevel()
+
+		// nothing merges across a segment that cannot be counted, so the pairs
+		// above it keep rising in level
+		if skips(lPos) || skips(lPos+1) {
+			break
+		}
 
 		// unordered levels discovered, stop further search and move on
 		// to fixing segment levels if no matching/leftover pair was found so far
@@ -386,6 +401,7 @@ func (sg *SegmentGroup) compactOnceAbortable(ctx context.Context,
 		sg.metrics.ObserveCompactionDuration(sg.strategy, time.Since(start))
 	}()
 
+	sg.healCounts(func() bool { return ctx.Err() != nil || (shouldAbort != nil && shouldAbort()) })
 	pair, level := sg.findCompactionCandidates()
 	if pair == nil {
 		// nothing to do
@@ -435,6 +451,20 @@ func (sg *SegmentGroup) compactOnceAbortable(ctx context.Context,
 	strategy := left.getStrategy()
 	leftPath := left.getPath()
 	rightPath := right.getPath()
+
+	// before the merge, so a pair that cannot be counted is not merged in vain:
+	// the sum loads a lazy segment, whose count can fail, see healCounts
+	var count int
+	if sg.calcCountNetAdditions {
+		if count, err = sg.sumCountNetAdditions(pair); err != nil {
+			if !stderrors.Is(err, errCountUnknown) && !stderrors.Is(err, errCountShifted) {
+				return false, err
+			}
+			sg.logger.WithField("action", "lsm_compaction").WithField("path", sg.dir).
+				Warnf("compaction leaves out %s and %s until their count is computed: %v", leftPath, rightPath, err)
+			return false, nil
+		}
+	}
 
 	var filename string
 	if sg.writeSegmentInfoIntoFileName {
@@ -600,7 +630,12 @@ func (sg *SegmentGroup) compactOnceAbortable(ctx context.Context,
 		return false, errors.Wrap(err, "close compacted segment file")
 	}
 
-	newSegment, err := sg.preinitializeNewSegment(path, pair[0], pair[1])
+	if sg.countShifted(leftPath) {
+		if err := sg.extendCleanupReach(rightPath); err != nil {
+			return false, err
+		}
+	}
+	newSegment, err := sg.preinitializeNewSegment(path, count)
 	if err != nil {
 		return false, errors.Wrap(err, "preinitialize new segment")
 	}
@@ -677,7 +712,10 @@ func (sg *SegmentGroup) recordCompactionEditOps(leftID, rightID string, builtOps
 	return fmt.Errorf("segment edit ops compaction bookkeeping: %w", err)
 }
 
-func (sg *SegmentGroup) preinitializeNewSegment(newPathTmp string, oldPos ...int) (*segment, error) {
+// preinitializeNewSegment writes the derived files of a new segment, with the
+// count of the segments it replaces, see sumCountNetAdditions. They are synced,
+// so a load can adopt them with the segment if a switch is interrupted.
+func (sg *SegmentGroup) preinitializeNewSegment(newPathTmp string, count int) (*segment, error) {
 	// WIP: we could add a random suffix to the tmp file to avoid conflicts
 
 	// as a guardrail validate that the segment is considered a .tmp segment.
@@ -685,18 +723,6 @@ func (sg *SegmentGroup) preinitializeNewSegment(newPathTmp string, oldPos ...int
 	// segment as the segment group completely ignores .tmp segment files
 	if !strings.HasSuffix(newPathTmp, ".tmp") {
 		return nil, fmt.Errorf("pre computing a segment expects a .tmp segment path")
-	}
-
-	updatedCountNetAdditions := 0
-	if len(oldPos) > 0 {
-		func() {
-			sg.maintenanceLock.RLock()
-			defer sg.maintenanceLock.RUnlock()
-
-			for i := range oldPos {
-				updatedCountNetAdditions += sg.segments[oldPos[i]].getCountNetAdditions()
-			}
-		}()
 	}
 
 	seg, err := newSegment(newPathTmp, sg.logger, sg.metrics, nil,
@@ -709,7 +735,7 @@ func (sg *SegmentGroup) preinitializeNewSegment(newPathTmp string, oldPos ...int
 			sequentialAccess:             sg.sequentialAccess,
 			MinMMapSize:                  sg.MinMMapSize,
 			allocChecker:                 sg.allocChecker,
-			precomputedCountNetAdditions: &updatedCountNetAdditions,
+			precomputedCountNetAdditions: &count,
 			fileList:                     make(map[string]int64), // empty to not check if bloom/cna files already exist
 			writeMetadata:                sg.writeMetadata,
 			deleteMarkerCounter:          sg.deleteMarkerCounter.Add(1),
@@ -718,8 +744,32 @@ func (sg *SegmentGroup) preinitializeNewSegment(newPathTmp string, oldPos ...int
 	if err != nil {
 		return nil, fmt.Errorf("initialize new segment: %w", err)
 	}
+	for _, path := range seg.metaPaths {
+		if err := diskio.Fsync(path); err != nil {
+			return nil, stderrors.Join(fmt.Errorf("fsync %s: %w", filepath.Base(path), err), seg.close())
+		}
+	}
 
 	return seg, nil
+}
+
+// sumCountNetAdditions sums the counts of the segments at positions, the count
+// of the segment that replaces them: one computed from the new segment would
+// miss the rows cleanup dropped below the old ones.
+func (sg *SegmentGroup) sumCountNetAdditions(positions []int) (int, error) {
+	// a view rather than the lock: the counts can load lazy segments
+	segments, release := sg.getConsistentViewOfSegments()
+	defer release()
+
+	sum := 0
+	for _, pos := range positions {
+		count, err := segments[pos].getCountNetAdditions()
+		if err != nil {
+			return 0, fmt.Errorf("count net additions of %s: %w", segments[pos].getPath(), err)
+		}
+		sum += count
+	}
+	return sum, nil
 }
 
 func (sg *SegmentGroup) waitForReferenceCountToReachZero(segments ...Segment) {

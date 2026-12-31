@@ -1815,7 +1815,10 @@ func (b *Bucket) countFromCV(ctx context.Context, view BucketConsistentView) (in
 		memtableCount = deltaActive + deltaFlushing
 	}
 
-	diskCount := b.disk.countWithSegmentList(view.Disk)
+	diskCount, err := b.disk.countWithSegmentList(view.Disk)
+	if err != nil {
+		return 0, err
+	}
 
 	if b.monitorCount {
 		b.metrics.ObjectCount(memtableCount + diskCount)
@@ -1826,14 +1829,15 @@ func (b *Bucket) countFromCV(ctx context.Context, view BucketConsistentView) (in
 // CountAsync ignores the current memtable, that makes it async because it only
 // reflects what has been already flushed. This in turn makes it very cheap to
 // call, so it can be used for observability purposes where eventual
-// consistency on the count is fine, but a large cost is not.
-func (b *Bucket) CountAsync() int {
-	return b.disk.count()
+// consistency on the count is fine, but a large cost is not. Like
+// CountApproximate and CountUpperBound it takes the upper bound of an unknown
+// segment count, on which only Count fails.
+func (b *Bucket) CountAsync() (int, error) {
+	return b.disk.countUpperBound()
 }
 
-// CountApproximate is a cheap O(#segments) alternative to Count. It can drift:
-// the memtable counter approximates (see Memtable.netCountAdditions), and an
-// unreadable lower segment makes a key count as new.
+// CountApproximate is a cheap O(#segments) alternative to Count. It can drift
+// as the memtable counter approximates (see Memtable.netCountAdditions).
 func (b *Bucket) CountApproximate() (int, error) {
 	if err := CheckExpectedStrategy(b.strategy, StrategyReplace); err != nil {
 		return 0, fmt.Errorf("Bucket::CountApproximate(): %w", err)
@@ -1842,7 +1846,11 @@ func (b *Bucket) CountApproximate() (int, error) {
 	view := b.GetConsistentView()
 	defer view.ReleaseView()
 
-	count := b.disk.countWithSegmentList(view.Disk) + view.Active.netCount()
+	count, err := b.disk.countUpperBoundWithSegmentList(view.Disk)
+	if err != nil {
+		return 0, err
+	}
+	count += view.Active.netCount()
 	if view.Flushing != nil {
 		count += view.Flushing.netCount()
 	}
@@ -1863,7 +1871,11 @@ func (b *Bucket) CountUpperBound() (int, error) {
 	view := b.GetConsistentView()
 	defer view.ReleaseView()
 
-	count := b.disk.countWithSegmentList(view.Disk) + len(view.Active.countStats().upsertKeys)
+	count, err := b.disk.countUpperBoundWithSegmentList(view.Disk)
+	if err != nil {
+		return 0, err
+	}
+	count += len(view.Active.countStats().upsertKeys)
 	if view.Flushing != nil {
 		count += len(view.Flushing.countStats().upsertKeys)
 	}
@@ -2540,7 +2552,9 @@ func (b *Bucket) addDiskSegmentAndRemoveFlushingLocked(seg Segment) error {
 		if b.monitorCount {
 			// having just flushed the memtable we now have the most up2date count which
 			// is a good place to update the metric
-			b.metrics.ObjectCount(b.disk.count())
+			if count, err := b.disk.count(); err == nil {
+				b.metrics.ObjectCount(count)
+			}
 		}
 
 	case StrategyRoaringSetRange:

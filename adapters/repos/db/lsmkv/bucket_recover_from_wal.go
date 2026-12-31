@@ -523,7 +523,9 @@ func (b *Bucket) recoverFromWAL(sg *SegmentGroup, fname string, walSize int64,
 	if b.strategy == StrategyReplace && b.monitorCount {
 		// having just flushed the memtable we now have the most up2date count which
 		// is a good place to update the metric
-		b.metrics.ObjectCount(sg.count())
+		if count, err := sg.count(); err == nil {
+			b.metrics.ObjectCount(count)
+		}
 	}
 
 	success := b.logger.WithField("action", "lsm_recover_from_active_wal_success").

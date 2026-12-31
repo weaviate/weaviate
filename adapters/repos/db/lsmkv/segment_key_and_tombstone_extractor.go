@@ -33,6 +33,7 @@ type bufferedKeyAndTombstoneExtractor struct {
 	secondaryIndexCount uint16
 	callback            keyAndTombstoneCallbackFn
 	callbackCycle       int
+	stopped             bool // set by the callback to end the scan
 }
 
 type keyAndTombstoneCallbackFn func(key []byte, tombstone bool)
@@ -56,7 +57,7 @@ func newBufferedKeyAndTombstoneExtractor(rawSegment []byte, initialOffset uint64
 }
 
 func (e *bufferedKeyAndTombstoneExtractor) do() {
-	for {
+	for !e.stopped {
 		if e.offset >= e.end {
 			break
 		}
@@ -138,7 +139,7 @@ func (e *bufferedKeyAndTombstoneExtractor) outputBufferCanFit(size uint64) bool 
 func (e *bufferedKeyAndTombstoneExtractor) flushAndCallback() {
 	end := e.outputBufferOffset
 	e.outputBufferOffset = 0
-	for e.outputBufferOffset < end {
+	for e.outputBufferOffset < end && !e.stopped {
 		var tombstone bool
 		if e.outputBuffer[e.outputBufferOffset] == 0x01 {
 			tombstone = true

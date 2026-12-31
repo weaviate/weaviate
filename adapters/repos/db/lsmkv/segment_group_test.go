@@ -294,7 +294,8 @@ func TestSegmentGroup_Replace_ConsistentViewAcrossSegmentSwitch(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, []byte("value2"), v, "k==v on initial state")
 
-		n := sg.countWithSegmentList(segments)
+		n, err := sg.countWithSegmentList(segments)
+		require.NoError(t, err)
 		require.Equal(t, 2, n)
 	}
 	validateView(t, segments)

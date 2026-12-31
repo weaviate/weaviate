@@ -395,16 +395,20 @@ func (s *segment) readRange(offset nodeOffset, operation string, buf *[]byte) ([
 
 // EstimatedEntrySize is the average on-disk bytes per net entry across flushed
 // segments (payload size over net additions — the index tree is excluded); 0 with
-// no flushed entries or when the bucket does not track net additions (see
-// WithCalcCountNetAdditions).
+// no flushed entries, an unknown count, or when the bucket does not track net
+// additions (see WithCalcCountNetAdditions).
 func (b *Bucket) EstimatedEntrySize() int64 {
 	segments, release := b.disk.getConsistentViewOfSegments()
 	defer release()
 
 	var size, count int64
 	for _, seg := range segments {
+		n, err := seg.getCountNetAdditions()
+		if err != nil {
+			return 0
+		}
 		size += int64(seg.payloadSize())
-		count += int64(seg.getCountNetAdditions())
+		count += int64(n)
 	}
 	if count <= 0 {
 		return 0

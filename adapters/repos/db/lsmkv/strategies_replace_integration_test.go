@@ -94,7 +94,7 @@ func replaceInsertAndUpdate(ctx context.Context, t *testing.T, opts []BucketOpti
 			require.NoError(t, err)
 
 			assert.Equal(t, 3, count)
-			assert.Equal(t, 0, b.CountAsync())
+			assertCountAsync(t, 0, b)
 
 			res, err := b.Get(key1)
 			require.Nil(t, err)
@@ -124,7 +124,7 @@ func replaceInsertAndUpdate(ctx context.Context, t *testing.T, opts []BucketOpti
 			require.NoError(t, err)
 
 			assert.Equal(t, 3, count)
-			assert.Equal(t, 0, b.CountAsync())
+			assertCountAsync(t, 0, b)
 
 			res, err := b.Get(key1)
 			require.Nil(t, err)
@@ -183,7 +183,7 @@ func replaceInsertAndUpdate(ctx context.Context, t *testing.T, opts []BucketOpti
 			require.NoError(t, err)
 
 			assert.Equal(t, 3, count)
-			assert.Equal(t, 3, b.CountAsync())
+			assertCountAsync(t, 3, b)
 		})
 
 		t.Run("replace some, keep one", func(t *testing.T) {
@@ -206,7 +206,7 @@ func replaceInsertAndUpdate(ctx context.Context, t *testing.T, opts []BucketOpti
 
 			// happens to be the same value, but that's just a coincidence, async
 			// ignores the memtable
-			assert.Equal(t, 3, b.CountAsync())
+			assertCountAsync(t, 3, b)
 
 			res, err := b.Get(key1)
 			require.Nil(t, err)
@@ -292,7 +292,7 @@ func replaceInsertAndUpdate(ctx context.Context, t *testing.T, opts []BucketOpti
 			require.NoError(t, err)
 
 			assert.Equal(t, 3, count)
-			assert.Equal(t, 3, b.CountAsync())
+			assertCountAsync(t, 3, b)
 		})
 	})
 
@@ -377,7 +377,7 @@ func replaceInsertAndUpdate(ctx context.Context, t *testing.T, opts []BucketOpti
 			count, err := b2.Count(ctx)
 			require.NoError(t, err)
 			assert.Equal(t, 3, count)
-			assert.Equal(t, 3, b2.CountAsync())
+			assertCountAsync(t, 3, b2)
 		})
 	})
 }
@@ -739,7 +739,7 @@ func replaceInsertAndDelete(ctx context.Context, t *testing.T, opts []BucketOpti
 			assert.Equal(t, 1, count)
 			// all happenin in the memtable so far, async does not know of any
 			// objects yet
-			assert.Equal(t, 0, b.CountAsync())
+			assertCountAsync(t, 0, b)
 		})
 	})
 
@@ -802,7 +802,7 @@ func replaceInsertAndDelete(ctx context.Context, t *testing.T, opts []BucketOpti
 			assert.Equal(t, 1, count)
 			// async still looks at the objects in the segment, ignores deletes in
 			// the memtable
-			assert.Equal(t, 3, b.CountAsync())
+			assertCountAsync(t, 3, b)
 		})
 	})
 
@@ -866,7 +866,7 @@ func replaceInsertAndDelete(ctx context.Context, t *testing.T, opts []BucketOpti
 			require.NoError(t, err)
 
 			assert.Equal(t, 1, count)
-			assert.Equal(t, 1, b.CountAsync())
+			assertCountAsync(t, 1, b)
 		})
 	})
 }
@@ -1557,4 +1557,11 @@ func copyAndAppend(list [][]byte, elem []byte) [][]byte {
 	elemCopy := make([]byte, len(elem))
 	copy(elemCopy, elem)
 	return append(list, elemCopy)
+}
+
+func assertCountAsync(t *testing.T, expected int, b *Bucket) {
+	t.Helper()
+	count, err := b.CountAsync()
+	require.NoError(t, err)
+	assert.Equal(t, expected, count)
 }

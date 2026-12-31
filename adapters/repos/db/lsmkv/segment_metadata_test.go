@@ -128,7 +128,9 @@ func TestCnaNoBloomPresent(t *testing.T) {
 	require.Equal(t, fileTypes[".db"], 1)
 	require.Equal(t, fileTypes[".metadata"], 1)
 
-	require.Equal(t, b.disk.segments[0].getCountNetAdditions(), 1)
+	count, err := b.disk.segments[0].getCountNetAdditions()
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
 	require.NoError(t, b.Shutdown(ctx))
 }
 

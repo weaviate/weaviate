@@ -876,13 +876,14 @@ func (p *Participant) submitShardJobs(
 
 	ranges := computeRanges(snapshotBucket, parallelism)
 	shardScanStart := time.Now()
+	estimatedObjects, _ := snapshotBucket.CountAsync() // 0 when unknown
 
 	p.logger.WithField("action", "export_participant").
 		WithField("export_id", req.ID).
 		WithField("class", snap.className).
 		WithField("shard", snap.shardName).
 		WithField("ranges", len(ranges)).
-		WithField("estimated_objects", snapshotBucket.CountAsync()).
+		WithField("estimated_objects", estimatedObjects).
 		Info("starting shard scan")
 
 	writerCfg := &rangeWriterConfig{

@@ -430,9 +430,25 @@ func (s *lazySegment) getInvertedNodeAndDocCount(key []byte) (segmentindex.Node,
 	return s.segment.getInvertedNodeAndDocCount(key)
 }
 
-func (s *lazySegment) getCountNetAdditions() int {
-	s.mustLoad()
+func (s *lazySegment) getCountNetAdditions() (int, error) {
+	if err := s.load(); err != nil {
+		return 0, fmt.Errorf("lazySegment::getCountNetAdditions: %w", err)
+	}
 	return s.segment.getCountNetAdditions()
+}
+
+func (s *lazySegment) computeNetAdditions(exists existsOnLowerSegmentsFn) (int, error) {
+	if err := s.load(); err != nil {
+		return 0, fmt.Errorf("lazySegment::computeNetAdditions: %w", err)
+	}
+	return s.segment.computeNetAdditions(exists)
+}
+
+func (s *lazySegment) setCountNetAdditions(count int, countErr error) error {
+	if err := s.load(); err != nil {
+		return fmt.Errorf("lazySegment::setCountNetAdditions: %w", err)
+	}
+	return s.segment.setCountNetAdditions(count, countErr)
 }
 
 func (s *lazySegment) indexContainsKey(key []byte) (bool, error) {

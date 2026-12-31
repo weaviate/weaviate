@@ -81,14 +81,18 @@ func (s *segment) initMetadata(metrics *Metrics, overwrite bool, exists existsOn
 		}
 	}
 
+	netAdditions, ok := s.recalcCountNetAdditions(exists, precomputedCNAValue)
+	if !ok {
+		// the file has no way to leave the count out, the per-sidecar files do
+		return false, nil
+	}
+
 	s.metaPaths = append(s.metaPaths, path)
 
 	primaryBloom, secondaryBloom, err := s.recalculateBloomFilters()
 	if err != nil {
 		return false, err
 	}
-
-	netAdditions := s.recalcCountNetAdditions(exists, precomputedCNAValue)
 
 	return true, s.writeMetadataToDisk(path, primaryBloom, secondaryBloom, netAdditions)
 }
@@ -251,20 +255,18 @@ func (s *segment) initCNAFromData(netAdditions []byte) error {
 	return nil
 }
 
-func (s *segment) recalcCountNetAdditions(exists existsOnLowerSegmentsFn, precomputedCNAValue *int) []byte {
+func (s *segment) recalcCountNetAdditions(exists existsOnLowerSegmentsFn, precomputedCNAValue *int) ([]byte, bool) {
 	if !s.calcCountNetAdditions || s.strategy != segmentindex.StrategyReplace {
-		return nil
+		return nil, true
 	}
 
-	if precomputedCNAValue != nil {
-		s.countNetAdditions = *precomputedCNAValue
-	} else {
-		s.countNetAdditions = s.computeNetAdditions(exists)
+	if !s.initNetAdditions(exists, precomputedCNAValue) {
+		return nil, false
 	}
 
 	data := make([]byte, 8)
 	binary.LittleEndian.PutUint64(data, uint64(s.countNetAdditions))
-	return data
+	return data, true
 }
 
 // ReadObjectCountFromMetadataFile reads a .metadata file and returns the count net additions value

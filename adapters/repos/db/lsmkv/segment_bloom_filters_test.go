@@ -20,6 +20,7 @@ import (
 	"math/rand"
 	"os"
 	"path"
+	"strings"
 	"testing"
 
 	"github.com/sirupsen/logrus/hooks/test"
@@ -169,7 +170,9 @@ func TestRepairedSidecarLeavesHardLinkedCopyIntact(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
 		suffix string
-		opts   []BucketOption
+		// repairedSuffix is the file the repair writes, if not the corrupt one
+		repairedSuffix string
+		opts           []BucketOption
 	}{
 		{
 			name:   "count",
@@ -189,6 +192,9 @@ func TestRepairedSidecarLeavesHardLinkedCopyIntact(t *testing.T) {
 		{
 			name:   "metadata",
 			suffix: ".metadata",
+			// a count that has a file is computed with the bucket's other
+			// segments, see cleanupReachFileName, and goes into a .cna
+			repairedSuffix: ".cna",
 			opts: []BucketOption{
 				WithStrategy(StrategyReplace), WithCalcCountNetAdditions(true), WithWriteMetadata(true),
 			},
@@ -228,7 +234,12 @@ func TestRepairedSidecarLeavesHardLinkedCopyIntact(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, []byte("world"), value)
 
-			repaired, err := os.ReadFile(sidecar)
+			repairedPath := sidecar
+			if tt.repairedSuffix != "" {
+				require.NoFileExists(t, sidecar)
+				repairedPath = strings.TrimSuffix(sidecar, tt.suffix) + tt.repairedSuffix
+			}
+			repaired, err := os.ReadFile(repairedPath)
 			require.NoError(t, err)
 			require.NotEqual(t, corrupt, repaired, "the corrupt sidecar was not repaired")
 

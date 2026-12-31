@@ -399,7 +399,7 @@ func (s *fakeSegment) getInvertedNodeAndDocCount(key []byte) (segmentindex.Node,
 	return segmentindex.Node{Key: key}, uint64(len(pairs)), true
 }
 
-func (s *fakeSegment) getCountNetAdditions() int {
+func (s *fakeSegment) getCountNetAdditions() (int, error) {
 	// NOTE: This oversimplified fake implementation ignores deletes and updates,
 	// it pretends every write is a unique insert.
 	if s.strategy != segmentindex.StrategyReplace {
@@ -408,7 +408,15 @@ func (s *fakeSegment) getCountNetAdditions() int {
 
 	s.getCounter++
 
-	return len(s.replaceStore)
+	return len(s.replaceStore), nil
+}
+
+func (s *fakeSegment) computeNetAdditions(existsOnLowerSegmentsFn) (int, error) {
+	panic("not implemented")
+}
+
+func (s *fakeSegment) setCountNetAdditions(int, error) error {
+	panic("not implemented")
 }
 
 func (s *fakeSegment) getPropertyLengths() (map[uint64]uint32, error) {

@@ -104,7 +104,9 @@ type Segment interface {
 	newSegmentBlockMax(node *segmentindex.Node, key []byte, queryTermIndex int, idf float64, propertyBoost float32, tombstones, memTombstones *sroar.Bitmap, filterDocIds helpers.AllowList, averagePropLength float64, config schema.BM25Config) *SegmentBlockMax
 
 	// replace specific
-	getCountNetAdditions() int
+	getCountNetAdditions() (int, error)
+	computeNetAdditions(exists existsOnLowerSegmentsFn) (int, error)
+	setCountNetAdditions(count int, countErr error) error
 	// indexContainsKey reports whether this segment holds an entry for the key,
 	// live or tombstoned — not whether the key is live. Callers deciding what a
 	// newer segment supersedes want exactly that: a tombstone hides a lower
@@ -140,6 +142,9 @@ type segment struct {
 	// the net addition this segment adds with respect to all previous segments
 	calcCountNetAdditions bool // see bucket for more datails
 	countNetAdditions     int
+	countNetAdditionsErr  error      // set when countNetAdditions could not be computed
+	countLock             sync.Mutex // guards the count once the segment is in use, see setCountNetAdditions
+	countShifted          bool       // the count is not computed alone, see cleanupReachFileName
 
 	invertedHeader *segmentindex.HeaderInverted
 	invertedData   *segmentInvertedData
@@ -228,6 +233,7 @@ type segmentConfig struct {
 	allocChecker                 memwatch.AllocChecker
 	fileList                     map[string]int64
 	precomputedCountNetAdditions *int
+	countShifted                 bool
 	writeMetadata                bool
 	deleteMarkerCounter          int64
 	lazyPropertyLengths          *configRuntime.DynamicValue[bool]
@@ -433,6 +439,7 @@ func newSegment(path string, logger logrus.FieldLogger, metrics *Metrics,
 		readFromMemory:        readFromMemory,
 		useBloomFilter:        useBloomFilter,
 		calcCountNetAdditions: cfg.calcCountNetAdditions,
+		countShifted:          cfg.countShifted,
 		invertedHeader:        invertedHeader,
 		invertedData: &segmentInvertedData{
 			tombstones: sroar.NewBitmap(),
@@ -476,7 +483,8 @@ func newSegment(path string, logger logrus.FieldLogger, metrics *Metrics,
 				return nil, err
 			}
 		}
-		if seg.calcCountNetAdditions {
+		// a count initMetadata could not compute is not tried again
+		if seg.calcCountNetAdditions && seg.countNetAdditionsErr == nil {
 			if err := seg.initCountNetAdditions(existsLower, cfg.overwriteDerived, cfg.precomputedCountNetAdditions, cfg.fileList); err != nil {
 				return nil, err
 			}
@@ -711,8 +719,14 @@ func (s *segment) getSecondaryIndexCount() uint16 {
 	return s.secondaryIndexCount
 }
 
-func (s *segment) getCountNetAdditions() int {
-	return s.countNetAdditions
+// getCountNetAdditions returns an upper bound with errCountUnknown, see there.
+func (s *segment) getCountNetAdditions() (int, error) {
+	s.countLock.Lock()
+	defer s.countLock.Unlock()
+	if s.countNetAdditionsErr != nil {
+		return s.countNetAdditions, fmt.Errorf("object count of segment %s: %w", s.path, s.countNetAdditionsErr)
+	}
+	return s.countNetAdditions, nil
 }
 
 // reportIndexErr returns an index lookup's error unchanged, naming an

@@ -95,6 +95,11 @@ type SegmentGroup struct {
 	allocChecker   memwatch.AllocChecker
 	maxSegmentSize *configRuntime.DynamicValue[configRuntime.ByteSize]
 
+	cleanupReach    atomic.Int64 // see cleanupReachFileName
+	countRetryAt    atomic.Int64 // unix nanos, see healCounts
+	countRetryDelay atomic.Int64 // the last one, see healCounts
+	countWaitWarned atomic.Bool  // set while a cleanup waits for an unknown count
+
 	segmentCleaner     segmentCleaner
 	cleanupInterval    time.Duration
 	lastCleanupCall    time.Time
@@ -223,18 +228,16 @@ func newSegmentGroup(ctx context.Context, logger logrus.FieldLogger, metrics *Me
 	}
 	slices.Sort(tmpEntries)
 
+	var derivedTmpEntries []string
 	for _, entry := range tmpEntries {
 		potentialCompactedSegmentFileName := strings.TrimSuffix(entry, ".tmp")
 
 		if filepath.Ext(potentialCompactedSegmentFileName) != ".db" {
-			// A non-.db segment .tmp (e.g. a precomputed segment-X.bloom.tmp) is a
-			// leftover from a crash during a compaction/cleanup switch — no such
-			// work runs during init — so remove it. The derived files are
-			// recomputed on load.
+			// a precomputed derived file (e.g. segment-X.bloom.tmp) of a
+			// compaction/cleanup switch that a crash stopped, resolved below once
+			// the segments it belongs to are settled
 			if strings.HasPrefix(entry, "segment-") {
-				if err := os.Remove(filepath.Join(sg.dir, entry)); err != nil {
-					return nil, fmt.Errorf("delete leftover segment temp file %q: %w", entry, err)
-				}
+				derivedTmpEntries = append(derivedTmpEntries, entry)
 			}
 			continue
 		}
@@ -357,8 +360,20 @@ func newSegmentGroup(ctx context.Context, logger logrus.FieldLogger, metrics *Me
 		delete(files, entry)
 	}
 
+	if err := resolveDerivedTmpFiles(sg.dir, derivedTmpEntries, files); err != nil {
+		return nil, err
+	}
+
 	if err := removeSegmentsOfSurvivingWALs(sg.dir, files, logger); err != nil {
 		return nil, err
+	}
+
+	if sg.calcCountNetAdditions {
+		reach, err := loadCleanupReach(sg.dir, files)
+		if err != nil {
+			return nil, err
+		}
+		sg.cleanupReach.Store(reach)
 	}
 
 	// segments need to be initialised in order of their timestamp to ensure that various computations are correct (CNA etc)
@@ -414,6 +429,7 @@ func newSegmentGroup(ctx context.Context, logger logrus.FieldLogger, metrics *Me
 			mmapContents:             sg.mmapContents,
 			useBloomFilter:           sg.useBloomFilter,
 			calcCountNetAdditions:    sg.calcCountNetAdditions,
+			countShifted:             sg.countShifted(entry),
 			overwriteDerived:         false,
 			enableChecksumValidation: sg.enableChecksumValidation,
 			sequentialAccess:         sg.sequentialAccess,
@@ -448,6 +464,9 @@ func newSegmentGroup(ctx context.Context, logger logrus.FieldLogger, metrics *Me
 	}
 
 	sg.segments = sg.segments[:segmentIndex]
+	if err := sg.recountShiftedSegments(ctx, sg.segments, nil); err != nil {
+		return nil, err
+	}
 
 	// Actual strategy is stored in segment files. In case it is SetCollection,
 	// while new implementation uses bitmaps and supposed to be RoaringSet,
@@ -529,7 +548,9 @@ func newSegmentGroup(ctx context.Context, logger logrus.FieldLogger, metrics *Me
 	}
 
 	if sg.monitorCount {
-		sg.metrics.ObjectCount(sg.count())
+		if count, err := sg.count(); err == nil {
+			sg.metrics.ObjectCount(count)
+		}
 	}
 
 	// Recover the sidecar AFTER WAL recovery so it judges the settled segment
@@ -1303,7 +1324,7 @@ func (sg *SegmentGroup) roaringSetGet(key []byte, h inverted.BloomHash, segments
 	return bm, acquired, nil
 }
 
-func (sg *SegmentGroup) count() int {
+func (sg *SegmentGroup) count() (int, error) {
 	segments, release := sg.getConsistentViewOfSegments()
 	defer release()
 
@@ -1319,13 +1340,215 @@ func (sg *SegmentGroup) roaringSetRangeDiskSegmentCount() int {
 	return len(sg.segments)
 }
 
-func (sg *SegmentGroup) countWithSegmentList(segments []Segment) int {
+func (sg *SegmentGroup) countWithSegmentList(segments []Segment) (int, error) {
+	return sumSegmentCounts(segments, false)
+}
+
+// countUpperBound takes the upper bound of an unknown count, see errCountUnknown.
+func (sg *SegmentGroup) countUpperBound() (int, error) {
+	segments, release := sg.getConsistentViewOfSegments()
+	defer release()
+
+	return sg.countUpperBoundWithSegmentList(segments)
+}
+
+func (sg *SegmentGroup) countUpperBoundWithSegmentList(segments []Segment) (int, error) {
+	return sumSegmentCounts(segments, true)
+}
+
+func sumSegmentCounts(segments []Segment, upperBound bool) (int, error) {
 	count := 0
 	for _, seg := range segments {
-		count += seg.getCountNetAdditions()
+		n, err := seg.getCountNetAdditions()
+		if err != nil && (!upperBound || !errors.Is(err, errCountUnknown)) {
+			return 0, err
+		}
+		count += n
 	}
 
-	return count
+	return count, nil
+}
+
+// countShifted reports whether the segment at path is within the cleanup reach.
+func (sg *SegmentGroup) countShifted(path string) bool {
+	reach := sg.cleanupReach.Load()
+	if reach == 0 {
+		return false
+	}
+	id, err := strconv.ParseInt(segmentID(path), 10, 64)
+	return err != nil || id <= reach
+}
+
+// extendCleanupReach raises the cleanup reach to the newest of paths. Called
+// before a switch that shifts counts: a cleanup shifts those of every segment,
+// a compaction carries a shifted one into the segment it writes.
+func (sg *SegmentGroup) extendCleanupReach(paths ...string) error {
+	if !sg.calcCountNetAdditions {
+		return nil
+	}
+	reach := sg.cleanupReach.Load()
+	newest := reach
+	for _, path := range paths {
+		id, err := strconv.ParseInt(segmentID(path), 10, 64)
+		if err != nil {
+			return fmt.Errorf("cleanup reach of segment %q: %w", path, err)
+		}
+		if id > newest {
+			newest = id
+		}
+	}
+	if newest == reach {
+		return nil
+	}
+	if err := storeCleanupReach(sg.dir, newest); err != nil {
+		return err
+	}
+	sg.cleanupReach.Store(newest)
+	return nil
+}
+
+// recountShiftedSegments gives a count to the segments within the cleanup
+// reach that have none. Every segment up to the last one within the reach is
+// counted again, bottom-up, and those without a count get theirs, the newest of
+// them also the difference to the counts still on disk, so all of them add up to
+// the exact count. A key that cannot be looked up leaves them an upper bound
+// until healCounts tries again, see errCountUnknown.
+//
+// Like a commit log recovery, it checks ctx only before it starts: nothing is
+// kept of a recount that stops midway, so a load whose deadline keeps cutting
+// it off would never get past it.
+func (sg *SegmentGroup) recountShiftedSegments(ctx context.Context, segments []Segment, abort func() bool) error {
+	reached := 0
+	var missing []int
+	for i, seg := range segments {
+		if !sg.countShifted(seg.getPath()) {
+			continue
+		}
+		reached = i + 1
+		if _, err := seg.getCountNetAdditions(); errors.Is(err, errCountShifted) || errors.Is(err, errCountUnknown) {
+			missing = append(missing, i)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("count segments a cleanup shifted: %w", err)
+	}
+
+	logger := sg.logger.WithField("action", "lsm_recount_shifted").WithField("path", sg.dir)
+	counts := make([]int, reached)
+	diff := 0
+	var countErr error
+	for i := range counts {
+		count, err := segments[i].computeNetAdditions(abortable(sg.makeExistsOn(segments[:i]), abort))
+		if errors.Is(err, errCountAborted) {
+			return err
+		}
+		if err != nil {
+			if !errors.Is(err, errCountUnknown) {
+				logger.Errorf("Count fails until the segments are counted again, a cleanup shifted the count of %d segments: %v", len(missing), err)
+				return nil
+			}
+			countErr = fmt.Errorf("%w: %w", errCountShifted, err)
+		}
+		counts[i] = count
+		if stored, err := segments[i].getCountNetAdditions(); err == nil {
+			diff += count - stored
+		}
+	}
+	counts[missing[len(missing)-1]] += diff
+
+	for _, i := range missing {
+		if err := segments[i].setCountNetAdditions(counts[i], countErr); err != nil {
+			logger.Errorf("store the count of segment %s, the next load counts it again: %v", segments[i].getPath(), err)
+		}
+	}
+	if countErr != nil {
+		logger.Errorf("Count fails until the segments are counted again, a cleanup shifted the count of %d segments: %v", len(missing), countErr)
+		return nil
+	}
+	logger.Warnf("counted %d segments again, a cleanup shifted the count of %d of them that had none", reached, len(missing))
+	return nil
+}
+
+// healCounts waits countRetryInterval after a try that left a count unknown,
+// twice as long after each further one, up to countRetryMaxInterval.
+const (
+	countRetryInterval    = time.Minute
+	countRetryMaxInterval = 30 * time.Minute
+)
+
+// healCounts computes again the counts a flush or a load could not, so Count
+// and cleanup need no load to recover once lookups work. It runs on the
+// compaction cycle and stops once abort turns true.
+func (sg *SegmentGroup) healCounts(abort func() bool) {
+	if !sg.calcCountNetAdditions || time.Now().UnixNano() < sg.countRetryAt.Load() {
+		return
+	}
+	sg.maintenanceLock.RLock()
+	anyUnknown := slices.ContainsFunc(sg.segments, func(seg Segment) bool { return !countKnown(seg) })
+	sg.maintenanceLock.RUnlock()
+	if !anyUnknown {
+		return
+	}
+
+	segments, release := sg.getConsistentViewOfSegments()
+	defer release()
+	defer func() {
+		var delay time.Duration
+		if slices.ContainsFunc(segments, func(seg Segment) bool { return !countKnown(seg) }) {
+			switch delay = 2 * time.Duration(sg.countRetryDelay.Load()); {
+			case delay < countRetryInterval:
+				delay = countRetryInterval
+			case delay > countRetryMaxInterval:
+				delay = countRetryMaxInterval
+			}
+		}
+		sg.countRetryDelay.Store(int64(delay))
+		sg.countRetryAt.Store(time.Now().Add(delay).UnixNano())
+	}()
+
+	unknown, shifted := len(segments), false
+	for i, seg := range segments {
+		if !countKnown(seg) {
+			unknown = min(unknown, i)
+			shifted = shifted || sg.countShifted(seg.getPath())
+		}
+	}
+	if shifted {
+		if err := sg.recountShiftedSegments(context.Background(), segments, abort); err != nil {
+			return
+		}
+	}
+	for i := unknown; i < len(segments); i++ {
+		if countKnown(segments[i]) || sg.countShifted(segments[i].getPath()) {
+			continue
+		}
+		count, err := segments[i].computeNetAdditions(abortable(sg.makeExistsOn(segments[:i]), abort))
+		if errors.Is(err, errCountAborted) {
+			return
+		}
+		if err == nil {
+			err = segments[i].setCountNetAdditions(count, nil)
+		}
+		if err != nil {
+			sg.logger.WithField("action", "lsm_count").WithField("path", segments[i].getPath()).
+				Warnf("object count still unknown, Count fails until it is computed: %v", err)
+		}
+	}
+}
+
+// countKnown reports whether the count of seg is known, without waiting for a
+// lazy segment to load: it computes its count when it loads. It is called under
+// maintenanceLock, which a load can hold up for long.
+func countKnown(seg Segment) bool {
+	if lazy, ok := seg.(*lazySegment); ok && !lazy.loaded.Load() {
+		return true
+	}
+	_, err := seg.getCountNetAdditions()
+	return err == nil
 }
 
 func (sg *SegmentGroup) shutdown(ctx context.Context) error {
@@ -1441,6 +1664,36 @@ func segmentExistsWithID(id string, files map[string]int64) (bool, string) {
 		}
 	}
 	return false, ""
+}
+
+// resolveDerivedTmpFiles adopts the precomputed derived files of a compaction
+// whose switch committed, as its left segment is gone: they belong to the right
+// one, which is the compacted segment by now, so its count is not computed
+// again. The others are removed, and computed again on load.
+func resolveDerivedTmpFiles(dir string, entries []string, files map[string]int64) error {
+	for _, entry := range entries {
+		if ids := strings.Split(segmentID(entry), "_"); len(ids) == 2 {
+			leftFound, _ := segmentExistsWithID(ids[0], files)
+			_, right := segmentExistsWithID(ids[1], files)
+			name := strings.Replace(strings.TrimSuffix(entry, ".tmp"), ids[0]+"_"+ids[1], ids[1], 1)
+			// the name also holds the level, which another attempt can differ in
+			if !leftFound && right != "" && strings.HasPrefix(name, strings.TrimSuffix(right, ".db")+".") {
+				if err := os.Rename(filepath.Join(dir, entry), filepath.Join(dir, name)); err != nil {
+					return fmt.Errorf("adopt precomputed file %q: %w", entry, err)
+				}
+				files[name] = files[entry]
+				delete(files, entry)
+				continue
+			}
+		}
+		if err := os.Remove(filepath.Join(dir, entry)); err != nil {
+			return fmt.Errorf("delete leftover segment temp file %q: %w", entry, err)
+		}
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	return diskio.Fsync(dir)
 }
 
 // InterruptedCompactions returns the merged .tmp segments among a bucket

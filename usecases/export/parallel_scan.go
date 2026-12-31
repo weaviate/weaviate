@@ -115,7 +115,8 @@ const (
 // range size) and maxObjectsPerRange (upper bound), and can exceed parallelism
 // for very large shards.
 func computeRanges(bucket *lsmkv.Bucket, parallelism int) []keyRange {
-	count := bucket.CountAsync()
+	// an unknown count splits by parallelism alone
+	count, _ := bucket.CountAsync()
 	numRanges := computeNumRanges(count, parallelism)
 
 	if numRanges < 2 {

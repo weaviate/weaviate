@@ -42,7 +42,7 @@ func (denyAllocChecker) Refresh(bool)                            {}
 // directly with an injected resolver so tests can use a fake transformer (and, for
 // factory == nil, an empty resolver that yields a nil transformer to exercise the
 // don't-mark-done guard). Owned by the segment group and closed on bucket shutdown.
-func newReplaceBucketWithEditOps(t *testing.T, factory OpTransformerFactory) (*Bucket, *SegmentEditOps) {
+func newReplaceBucketWithEditOps(t *testing.T, factory OpTransformerFactory, opts ...BucketOption) (*Bucket, *SegmentEditOps) {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -50,7 +50,7 @@ func newReplaceBucketWithEditOps(t *testing.T, factory OpTransformerFactory) (*B
 
 	bucket, err := NewBucketCreator().NewBucket(ctx, dir, dir, logger, nil,
 		cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
-		WithStrategy(StrategyReplace), WithSegmentsCleanupInterval(time.Hour))
+		append([]BucketOption{WithStrategy(StrategyReplace), WithSegmentsCleanupInterval(time.Hour)}, opts...)...)
 	require.NoError(t, err)
 	bucket.SetMemtableThreshold(1e9)
 
@@ -425,6 +425,39 @@ func TestSegmentCleanerEditOps_MemoryPressurePausesWithoutBumping(t *testing.T) 
 	q, err := editOps.Quarantined()
 	require.NoError(t, err)
 	require.Empty(t, q)
+}
+
+// An edit-ops drain waits, without counting failed attempts, while a count is
+// unknown, see cleanupWaitsForCount, and resumes once it is computed.
+func TestSegmentCleanerEditOps_WaitsForAnUnknownCount(t *testing.T) {
+	bucket, editOps := newReplaceBucketWithEditOps(t, prefixTransformer, WithCalcCountNetAdditions(true))
+
+	require.NoError(t, bucket.Put([]byte("k1"), []byte("v1")))
+	require.NoError(t, bucket.FlushAndSwitch())
+	require.NoError(t, bucket.Put([]byte("k2"), []byte("v2")))
+	restore := failLookups(bucket)
+	require.NoError(t, bucket.FlushAndSwitch())
+	restore()
+
+	require.NoError(t, editOps.RegisterOp("op1", OpDescriptor{Type: "remove_target_vectors", CreatedAt: 1}))
+	require.NoError(t, editOps.SnapshotSegments("op1", segIDsOf(bucket)))
+	for range maxCleanupAttempts + 2 {
+		cleaned, err := bucket.disk.segmentCleaner.cleanupOnce(func() bool { return false })
+		require.NoError(t, err)
+		require.False(t, cleaned)
+	}
+	all, err := editOps.AllPending()
+	require.NoError(t, err)
+	require.Len(t, all, 2)
+	for _, row := range all {
+		require.Equal(t, 0, row.Attempts)
+	}
+
+	bucket.disk.healCounts(nil)
+	drainEditOpsCleanup(t, bucket)
+	count, err := bucket.Count(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 2, count)
 }
 
 // TestSegmentCleanerEditOps_AbortMidRewriteDoesNotBump pins that a shouldAbort
