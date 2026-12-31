@@ -396,6 +396,25 @@ func CaseVariantConflict(class string, existing, incoming []string) error {
 	return nil
 }
 
+// RefusedTenantsError is a tenant add refused for the tenants in Refused, in request
+// order, so a caller can retry the rest. Err carries the message and sentinels.
+// toRPCError forwards the names only when Err is a bad request and no other cluster error.
+type RefusedTenantsError struct {
+	Refused []RefusedTenant
+	Omitted int // refused names past the cap on Refused
+	Err     error
+}
+
+// RefusedTenant is one tenant name a RefusedTenantsError refuses, and why.
+type RefusedTenant struct {
+	Name   string
+	Reason string
+}
+
+func (e *RefusedTenantsError) Error() string { return e.Err.Error() }
+
+func (e *RefusedTenantsError) Unwrap() error { return e.Err }
+
 func caseVariantError(class, name, detail string) error {
 	return fmt.Errorf("class %q: conflict for property %q: already in use or provided multiple times (%s)", class, name, detail)
 }

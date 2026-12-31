@@ -367,6 +367,31 @@ func Test_Add_Object_Uses_Max_SchemaVersion_For_Write(t *testing.T) {
 	}
 }
 
+// An object whose tenant the leader refuses fails without creating the tenant or writing.
+func Test_Add_Object_CaseVariantTenantRefused(t *testing.T) {
+	class := &models.Class{
+		Class: "Books", Vectorizer: config.VectorizerModuleNone, VectorIndexConfig: hnsw.UserConfig{},
+		MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true, AutoTenantCreation: true},
+	}
+	vectorRepo := &fakeObjectFinder{}
+	schemaManager := &fakeSchemaManager{
+		GetSchemaResponse: schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}},
+		LeaderRefuses:     []string{"alice"},
+	}
+	cfg := &config.WeaviateConfig{}
+	logger, _ := test.NewNullLogger()
+	modulesProvider := getFakeModulesProvider()
+	modulesProvider.Test(t) // an object written by mistake fails this test instead of panicking the package
+	manager := NewManager(schemaManager, cfg, logger, mocks.NewMockAuthorizer(), vectorRepo, modulesProvider,
+		&fakeMetrics{}, nil, NewAutoSchemaManager(schemaManager, vectorRepo, cfg, logger, prometheus.NewPedanticRegistry()))
+
+	_, err := manager.AddObject(context.Background(), nil, &models.Object{Class: "Books", Tenant: "alice"}, nil)
+	require.ErrorAs(t, err, &ErrInvalidUserInput{})
+	require.ErrorContains(t, err, `conflict for tenant "alice"`)
+	require.Empty(t, schemaManager.AddedTenants)
+	vectorRepo.AssertNotCalled(t, "PutObject", mock.Anything, mock.Anything)
+}
+
 func Test_Add_Object_WithExternalVectorizerModule(t *testing.T) {
 	var (
 		vectorRepo      *fakeObjectFinder

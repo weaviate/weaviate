@@ -13,7 +13,9 @@ package objects
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -59,12 +61,26 @@ type fakeSchemaManager struct {
 	AddClassErr             error
 	AddClassPropertyErr     error
 	WaitForUpdateErr        error
+	LeaderRefuses           []string // names AddTenants refuses by name, failing the whole call
+	LeaderRefusesLater      []string // as LeaderRefuses, from the second call on
+	LeaderListsAtMost       int      // if set, a refusal names at most this many tenants, as the leader's cap does
+	AddTenantsErr           error
+	TransientFor            []string // if set, AddTenantsErr is returned only for a call naming one of these
 	// observed
 	waitMu                 sync.Mutex
 	WaitedSchemaVersion    uint64
 	MaxWaitedSchemaVersion uint64
 	WaitedVersions         []uint64
 	GetClassCalls          []string
+	AddedTenants           []string
+	ActivatedTenants       []string
+	AddTenantsCalls        int
+	AddTenantsRequests     [][]string
+}
+
+// leaderRefusal is the error fakeSchemaManager.AddTenants returns for a name in LeaderRefuses.
+func leaderRefusal(name string) error {
+	return NewErrInvalidUserInput("conflict for tenant %q", name)
 }
 
 func (f *fakeSchemaManager) UpdatePropertyAddDataType(ctx context.Context, principal *models.Principal,
@@ -220,6 +236,41 @@ func (f *fakeSchemaManager) AddTenants(ctx context.Context,
 	principal *models.Principal, class string, tenants []*models.Tenant,
 ) (uint64, error) {
 	f.tenantsEnabled = true
+	f.AddTenantsCalls++
+	request := make([]string, len(tenants))
+	for i, t := range tenants {
+		request[i] = t.Name
+	}
+	f.AddTenantsRequests = append(f.AddTenantsRequests, request)
+	if f.AddTenantsCalls > 16 {
+		return 0, stderrors.New("fakeSchemaManager: AddTenants retried without end")
+	}
+	if f.AddTenantsErr != nil && len(f.TransientFor) == 0 {
+		return 0, f.AddTenantsErr
+	}
+	var refused []error
+	var reasons []schema.RefusedTenant
+	for _, t := range tenants {
+		if slices.Contains(f.LeaderRefuses, t.Name) ||
+			(f.AddTenantsCalls > 1 && slices.Contains(f.LeaderRefusesLater, t.Name)) {
+			if f.LeaderListsAtMost > 0 && len(reasons) == f.LeaderListsAtMost {
+				break
+			}
+			refused = append(refused, leaderRefusal(t.Name))
+			reasons = append(reasons, schema.RefusedTenant{Name: t.Name, Reason: leaderRefusal(t.Name).Error()})
+		}
+	}
+	if len(refused) > 0 {
+		return 0, &schema.RefusedTenantsError{Refused: reasons, Err: stderrors.Join(refused...)}
+	}
+	for _, t := range tenants {
+		if slices.Contains(f.TransientFor, t.Name) {
+			return 0, f.AddTenantsErr
+		}
+	}
+	for _, t := range tenants {
+		f.AddedTenants = append(f.AddedTenants, t.Name)
+	}
 	return f.AddTenantsSchemaVersion, nil
 }
 
@@ -248,6 +299,7 @@ func (f *fakeSchemaManager) ResolveAlias(alias string) string {
 }
 
 func (f *fakeSchemaManager) EnsureTenantActiveForWrite(ctx context.Context, class string, tenants ...string) (uint64, error) {
+	f.ActivatedTenants = append(f.ActivatedTenants, tenants...)
 	return 0, nil
 }
 

@@ -410,9 +410,11 @@ func (s *schema) addClass(cls *models.Class, ss *sharding.State, v uint64) error
 		return ErrClassExists
 	}
 
-	s.classes[cls.Class] = &metaClass{
+	meta := &metaClass{
 		Class: *cls, Sharding: *ss, ClassVersion: v, ShardVersion: v,
 	}
+	meta.indexTenantCase()
+	s.classes[cls.Class] = meta
 
 	ns := namespacing.NamespaceFromQualified(cls.Class)
 	s.collectionsCount.WithLabelValues(ns).Inc()
@@ -655,6 +657,142 @@ func (s *schema) tenantCapUsage(class string, incoming []string) (current, addit
 	return current, additions, true
 }
 
+// rejectCaseVariantTenants refuses, in request order, every name in names that tenantCaseConflicts refuses.
+func (s *schema) rejectCaseVariantTenants(class string, names []string) error {
+	meta := s.metaClass(class)
+	if meta == nil {
+		// A class create appended between this check and this add would apply
+		// before it, and could hold a case variant of these names.
+		return fmt.Errorf("%w: %s", ErrClassNotFound, class)
+	}
+	meta.RLock()
+	defer meta.RUnlock()
+	if mt := meta.Class.MultiTenancyConfig; mt == nil || !mt.Enabled {
+		return nil
+	}
+
+	conflicts := tenantCaseConflicts(class, meta.Sharding.Physical, meta.caseKeys, names)
+	if len(conflicts) == 0 {
+		return nil
+	}
+	return RefuseTenants(names, conflicts)
+}
+
+// maxRefusedTenants bounds the names one refusal lists, which keeps the gRPC status a
+// forwarded refusal travels in well under gRPC's default 16 MiB limit.
+const maxRefusedTenants = 10_000
+
+// RefuseTenants refuses, in the order of names, every name conflicts holds an error for,
+// once each, listing at most maxRefusedTenants. It deletes the refused names from conflicts.
+func RefuseTenants(names []string, conflicts map[string]error) *entSchema.RefusedTenantsError {
+	refused := make([]entSchema.RefusedTenant, 0, min(len(conflicts), maxRefusedTenants))
+	omitted := 0
+	for _, name := range names {
+		err, ok := conflicts[name]
+		if !ok {
+			continue
+		}
+		delete(conflicts, name)
+		if len(refused) == maxRefusedTenants {
+			omitted++
+			continue
+		}
+		refused = append(refused, entSchema.RefusedTenant{Name: name, Reason: err.Error()})
+	}
+	return NewRefusedTenantsError(refused, omitted)
+}
+
+// NewRefusedTenantsError refuses, as a bad request, the tenants in refused and omitted more.
+func NewRefusedTenantsError(refused []entSchema.RefusedTenant, omitted int) *entSchema.RefusedTenantsError {
+	errs := make([]error, len(refused), len(refused)+1)
+	for i, r := range refused {
+		errs[i] = errors.New(r.Reason)
+	}
+	if omitted > 0 {
+		errs = append(errs, fmt.Errorf("and %d more tenants", omitted))
+	}
+	return &entSchema.RefusedTenantsError{
+		Refused: refused, Omitted: omitted,
+		Err: fmt.Errorf("%w: %w", ErrBadRequest, errors.Join(errs...)),
+	}
+}
+
+// tenantCaseConflicts returns, keyed by name, an error for each name not in physical
+// that differs only in letter case from a tenant in physical or from an earlier name.
+// Case-insensitive storage maps both spellings to one directory. caseKeys is metaClass.caseKeys.
+func tenantCaseConflicts(class string, physical map[string]sharding.Physical, caseKeys map[string]int, names []string) map[string]error {
+	var conflicts map[string]error
+	refuse := func(name, detail string) {
+		if conflicts == nil {
+			conflicts = make(map[string]error)
+		}
+		conflicts[name] = tenantCaseConflictError(class, name, detail)
+	}
+
+	var newByLower map[string]string
+	for _, name := range names {
+		if _, ok := physical[name]; ok {
+			// This is a re-send, even for one spelling of an existing case-variant pair. Appended
+			// after a pending delete of that spelling, it recreates the pair, which is too rare to track.
+			continue
+		}
+		lower := LowerTenantName(name)
+		// A spelling another request holds but has not applied looks new here, so a request mixing
+		// it with its variant can have both refused until that apply lands. A retry then succeeds.
+		if other, ok := newByLower[lower]; ok {
+			if other != name {
+				refuse(name, sameRequestDetail)
+			}
+			continue
+		}
+		if newByLower == nil {
+			newByLower = make(map[string]string, len(names))
+		}
+		newByLower[lower] = name
+	}
+	// A lower-case tenant is its own key, so Physical holds it, and caseKeys holds the rest.
+	for lower, name := range newByLower {
+		if _, ok := physical[lower]; ok || caseKeys[lower] > 0 {
+			refuse(name, otherTenantDetail)
+		}
+	}
+	return conflicts
+}
+
+// LowerTenantName returns name with its ASCII letters lowered, which two names differing only
+// in letter case share. A Unicode fold would match a Kelvin sign to k and refuse an invalid
+// name as a case variant.
+func LowerTenantName(name string) string {
+	for i := 0; i < len(name); i++ {
+		if c := name[i]; 'A' <= c && c <= 'Z' {
+			b := []byte(name)
+			for j := i; j < len(b); j++ {
+				if 'A' <= b[j] && b[j] <= 'Z' {
+					b[j] += 'a' - 'A'
+				}
+			}
+			return string(b)
+		}
+	}
+	return name
+}
+
+const (
+	otherTenantDetail = "differs only in letter case from another tenant"
+	sameRequestDetail = "differs only in letter case from another tenant in the same request"
+)
+
+// TenantCaseConflictError refuses tenant name of class as a case variant of another
+// tenant. It does not say whether that tenant is applied or in flight.
+func TenantCaseConflictError(class, name string) error {
+	return tenantCaseConflictError(class, name, otherTenantDetail)
+}
+
+func tenantCaseConflictError(class, name, detail string) error {
+	return fmt.Errorf("class %q: conflict for tenant %q: already in use or provided multiple times (%s)",
+		class, name, detail)
+}
+
 func (s *schema) deleteTenants(class string, v uint64, req *command.DeleteTenantsRequest) error {
 	ok, meta, _, err := s.multiTenancyEnabled(class)
 	if !ok {
@@ -817,6 +955,7 @@ func (s *schema) restore(classes map[string]*metaClass, parser Parser) (map[stri
 			return nil, fmt.Errorf("parsing class %q: %w", cls.Class.Class, err) // schema might be corrupted
 		}
 		cls.Sharding.SetLocalName(s.nodeID)
+		cls.indexTenantCase()
 	}
 
 	dropped := s.droppedBy(classes)

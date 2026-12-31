@@ -15,10 +15,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/go-openapi/strfmt"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -29,6 +32,7 @@ import (
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/entities/versioned"
+	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/mocks"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/config/runtime"
@@ -620,6 +624,190 @@ func Test_BatchManager_AddObjects_CaseVariantFailsOnlyItsEntry(t *testing.T) {
 	require.NoError(t, added[0].Err)
 	require.ErrorContains(t, added[1].Err, `differs only in letter case from existing property "title"`)
 	require.NoError(t, added[2].Err)
+}
+
+// Batch entries whose tenant is refused, as an invalid name or by the leader, fail alone while the other entries are written.
+func Test_BatchManager_AddObjects_CaseVariantTenantFailsOnlyItsEntries(t *testing.T) {
+	class := &models.Class{
+		Class: "Books", VectorIndexConfig: hnsw.UserConfig{},
+		MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true, AutoTenantCreation: true},
+	}
+	leaderErr := errors.New("leader unavailable")
+	namelessRefusal := NewErrInvalidUserInput("tenant name at index 0: invalid")
+	foreignRefusal := &schema.RefusedTenantsError{Refused: []schema.RefusedTenant{{Name: "Zed", Reason: "refused"}}, Err: errors.New("refused Zed")}
+	tests := []struct {
+		name               string
+		tenants            []string
+		leaderRefuses      []string
+		leaderRefusesLater []string
+		leaderListsAtMost  int
+		invalid            []string
+		badID              []int // entries failing validation on their UUID
+		addTenantsErr      error
+		transientFor       []string
+		wantRefused        []bool
+		wantAdded          []string
+		wantAddCalls       int // 0 skips the check
+		wantFirstRequest   []string
+		wantErr            error
+	}{
+		{
+			name: "mixed batch", tenants: []string{"Bob", "alice", "Carol", "alice", "Bob"}, leaderRefuses: []string{"alice"},
+			wantRefused: []bool{false, true, false, true, false}, wantAdded: []string{"Bob", "Carol"}, wantAddCalls: 2,
+		},
+		{
+			name: "leader refuses every name", tenants: []string{"Acme", "Bert"}, leaderRefuses: []string{"Acme", "Bert"},
+			wantRefused: []bool{true, true}, wantAddCalls: 1,
+		},
+		{
+			name: "leader refuses another name on the retry", tenants: []string{"Acme", "Bert", "Carol"},
+			leaderRefuses: []string{"Acme"}, leaderRefusesLater: []string{"Bert"},
+			wantRefused: []bool{true, true, false}, wantAdded: []string{"Carol"}, wantAddCalls: 3,
+		},
+		{
+			name: "refusals past the leader's list are refused on the retry", tenants: []string{"Acme", "Bert", "Carol", "Dan"},
+			leaderRefuses: []string{"Acme", "Bert", "Carol"}, leaderListsAtMost: 2,
+			wantRefused: []bool{true, true, true, false}, wantAdded: []string{"Dan"}, wantAddCalls: 3,
+		},
+		{
+			name: "invalid name is refused without asking the leader", tenants: []string{"Bob", "bad name", "Carol"},
+			invalid:     []string{"bad name"},
+			wantRefused: []bool{false, true, false}, wantAdded: []string{"Bob", "Carol"},
+			wantAddCalls: 1,
+		},
+		{
+			name: "entry failing validation neither creates its tenant nor claims the spelling", tenants: []string{"Alice", "alice"},
+			badID: []int{0}, wantRefused: []bool{false, false}, wantAdded: []string{"alice"}, wantAddCalls: 1,
+		},
+		{
+			name: "entry failing validation does not order a spelling a later entry repeats", tenants: []string{"Alice", "alice", "Alice"},
+			badID: []int{0}, leaderRefuses: []string{"Alice"}, wantFirstRequest: []string{"alice", "Alice"},
+			wantRefused: []bool{false, false, true}, wantAdded: []string{"alice"}, wantAddCalls: 2,
+		},
+		{name: "batch failing validation creates no tenant", tenants: []string{"Alice", "Bob"}, badID: []int{0, 1}, wantRefused: []bool{false, false}},
+		{
+			name: "tenant named by a passing and a failing entry is created", tenants: []string{"Bob", "Bob"},
+			badID: []int{1}, wantRefused: []bool{false, false}, wantAdded: []string{"Bob"}, wantAddCalls: 1,
+		},
+		{name: "leader error that is not user input fails the batch", tenants: []string{"Bob"}, addTenantsErr: leaderErr, wantErr: leaderErr},
+		{name: "refusal naming no tenant fails the batch", tenants: []string{"Bob"}, addTenantsErr: namelessRefusal, wantErr: namelessRefusal},
+		{name: "refusal naming another tenant fails the batch", tenants: []string{"Bob"}, addTenantsErr: foreignRefusal, wantErr: foreignRefusal},
+		{
+			name: "leader error on the retry fails the batch", tenants: []string{"Acme", "Bert"},
+			leaderRefuses: []string{"Acme"}, transientFor: []string{"Bert"}, addTenantsErr: leaderErr, wantErr: leaderErr,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			objectFinder := &fakeObjectFinder{}
+			objectFinder.On("BatchPutObjects", mock.Anything).Return(nil)
+			cfg := &config.WeaviateConfig{}
+			schemaManager := &fakeSchemaManager{
+				GetSchemaResponse:  schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}},
+				LeaderRefuses:      tc.leaderRefuses,
+				LeaderRefusesLater: tc.leaderRefusesLater,
+				LeaderListsAtMost:  tc.leaderListsAtMost,
+				AddTenantsErr:      tc.addTenantsErr,
+				TransientFor:       tc.transientFor,
+			}
+			logger, _ := test.NewNullLogger()
+			modulesProvider := getFakeModulesProvider()
+			modulesProvider.On("BatchUpdateVector").Return(nil, nil)
+			authorizer := mocks.NewMockAuthorizer()
+			autoSchema := NewAutoSchemaManager(schemaManager, objectFinder, cfg, logger, prometheus.NewPedanticRegistry())
+			manager := NewBatchManager(objectFinder, modulesProvider, schemaManager, cfg, logger,
+				authorizer, nil, autoSchema)
+
+			objects := make([]*models.Object, len(tc.tenants))
+			for i, tenant := range tc.tenants {
+				objects[i] = &models.Object{Class: "Books", Tenant: tenant}
+				if slices.Contains(tc.badID, i) {
+					objects[i].ID = "not-a-uuid"
+				}
+			}
+			defer func() {
+				var tenantAuthz [][]string
+				for _, call := range authorizer.Calls() {
+					if call.Verb == authorization.CREATE && strings.HasPrefix(call.Resources[0], authorization.SchemaDomain+"/") {
+						tenantAuthz = append(tenantAuthz, call.Resources)
+					}
+				}
+				require.Empty(t, tenantAuthz, "tenant creation is authorized by the schema handler, not again by the batch")
+			}()
+			added, err := manager.AddObjects(context.Background(), nil, objects, []*string{}, nil)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, added, len(tc.tenants))
+			for i, refused := range tc.wantRefused {
+				if slices.Contains(tc.badID, i) {
+					require.ErrorContains(t, added[i].Err, "invalid UUID", "entry %d", i)
+					continue
+				}
+				if !refused {
+					require.NoError(t, added[i].Err, "entry %d", i)
+				} else if tenant := tc.tenants[i]; slices.Contains(tc.leaderRefuses, tenant) || slices.Contains(tc.leaderRefusesLater, tenant) {
+					require.ErrorIs(t, added[i].Err, leaderRefusal(tenant), "entry %d", i)
+				} else {
+					require.True(t, slices.Contains(tc.invalid, tenant), "entry %d refused for no reason", i)
+					var inputErr ErrInvalidUserInput
+					require.ErrorAs(t, added[i].Err, &inputErr, "entry %d", i)
+					require.ErrorContains(t, added[i].Err, tenant, "entry %d", i)
+				}
+			}
+			if tc.wantAddCalls > 0 {
+				require.Equal(t, tc.wantAddCalls, schemaManager.AddTenantsCalls, "the rest is retried once per round of refusals")
+			}
+			if tc.wantFirstRequest != nil {
+				require.Equal(t, tc.wantFirstRequest, schemaManager.AddTenantsRequests[0], "a name is queued at its first entry that passed validation")
+			}
+			require.Equal(t, tc.wantAdded, schemaManager.AddedTenants)
+			require.Equal(t, float64(len(tc.wantAdded)), testutil.ToFloat64(autoSchema.tenantsCount), "refused tenants counted as created")
+			for i, refused := range tc.wantRefused {
+				if refused || (slices.Contains(tc.badID, i) && !slices.Contains(tc.wantAdded, tc.tenants[i])) {
+					require.NotContains(t, schemaManager.ActivatedTenants, tc.tenants[i])
+				}
+			}
+		})
+	}
+}
+
+// A class whose every tenant is refused does not stop the tenants of the classes after it from being created.
+func Test_BatchManager_AddObjects_RefusedClassDoesNotStopOthers(t *testing.T) {
+	refusedClasses := []string{"Books", "Movies", "Songs", "Games"}
+	var classes []*models.Class
+	var objects []*models.Object
+	for _, name := range append(slices.Clone(refusedClasses), "Shows") {
+		classes = append(classes, &models.Class{
+			Class: name, VectorIndexConfig: hnsw.UserConfig{},
+			MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true, AutoTenantCreation: true},
+		})
+	}
+	for _, name := range refusedClasses {
+		objects = append(objects, &models.Object{Class: name, Tenant: "alice"})
+	}
+	objects = append(objects, &models.Object{Class: "Shows", Tenant: "Bob"})
+
+	objectFinder := &fakeObjectFinder{}
+	objectFinder.On("BatchPutObjects", mock.Anything).Return(nil)
+	cfg := &config.WeaviateConfig{}
+	schemaManager := &fakeSchemaManager{
+		GetSchemaResponse: schema.Schema{Objects: &models.Schema{Classes: classes}},
+		LeaderRefuses:     []string{"alice"},
+	}
+	logger, _ := test.NewNullLogger()
+	modulesProvider := getFakeModulesProvider()
+	modulesProvider.On("BatchUpdateVector").Return(nil, nil)
+	manager := NewBatchManager(objectFinder, modulesProvider, schemaManager, cfg, logger,
+		mocks.NewMockAuthorizer(), nil,
+		NewAutoSchemaManager(schemaManager, objectFinder, cfg, logger, prometheus.NewPedanticRegistry()))
+
+	added, err := manager.AddObjects(context.Background(), nil, objects, []*string{}, nil)
+	require.NoError(t, err)
+	require.NoError(t, added[len(added)-1].Err)
+	require.Equal(t, []string{"Bob"}, schemaManager.AddedTenants)
 }
 
 // Test_BatchManager_AddObjects_LocalSchemaBehind pins that a batch on a node

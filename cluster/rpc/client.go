@@ -399,6 +399,10 @@ func fromRPCError(err error) error {
 			// mapped to InvalidArgument in toRPCError must be added to this
 			// join AND to TestFromRPCError_SentinelRoundTrip, or its errors.Is
 			// classification silently breaks across the hop.
+			if refused := refusedTenants(st); refused != nil {
+				refused.Err = errors.Join(refused.Err, namespaces.ErrBadRequest, clusterSchema.ErrBadRequest)
+				return refused
+			}
 			return errors.Join(err, namespaces.ErrBadRequest, clusterSchema.ErrBadRequest)
 		}
 	default:

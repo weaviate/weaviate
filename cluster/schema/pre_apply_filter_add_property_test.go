@@ -39,16 +39,17 @@ func TestSchemaManager_PreApplyFilter_AddPropertyCaseVariants(t *testing.T) {
 		name    string
 		class   string
 		props   []*models.Property
-		wantErr bool
+		wantErr error
 	}{
-		{name: "case variant of existing", props: []*models.Property{text("foobar")}, wantErr: true},
-		{name: "case variant of existing among valid", props: []*models.Property{text("other"), text("FOOBAR")}, wantErr: true},
-		{name: "two variants in one request", props: []*models.Property{text("abc"), text("aBc")}, wantErr: true},
+		{name: "case variant of existing", props: []*models.Property{text("foobar")}, wantErr: clusterSchema.ErrBadRequest},
+		{name: "case variant of existing among valid", props: []*models.Property{text("other"), text("FOOBAR")}, wantErr: clusterSchema.ErrBadRequest},
+		{name: "two variants in one request", props: []*models.Property{text("abc"), text("aBc")}, wantErr: clusterSchema.ErrBadRequest},
 		{name: "exact name of existing", props: []*models.Property{text("fooBar")}},
 		{name: "nested merge on exact name", props: []*models.Property{object("obj", "a", "b")}},
 		{name: "distinct names", props: []*models.Property{text("abc"), text("abd")}},
 		{name: "repeated exact name", props: []*models.Property{text("abc"), text("abc")}},
-		{name: "unknown class", class: "Missing", props: []*models.Property{text("foobar")}},
+		// Passed on, the add could follow a create of the class holding a variant.
+		{name: "unknown class", class: "Missing", props: []*models.Property{text("foobar")}, wantErr: clusterSchema.ErrClassNotFound},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -67,8 +68,8 @@ func TestSchemaManager_PreApplyFilter_AddPropertyCaseVariants(t *testing.T) {
 			req := applyRequest(t, command.ApplyRequest_TYPE_ADD_PROPERTY, class, 2,
 				command.AddPropertyRequest{Properties: tt.props})
 			err := sm.PreApplyFilter(req)
-			if tt.wantErr {
-				require.ErrorIs(t, err, clusterSchema.ErrBadRequest)
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
 				return
 			}
 			require.NoError(t, err)

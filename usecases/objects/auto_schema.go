@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -673,9 +674,30 @@ func (m *AutoSchemaManager) determineNestedPropertiesOfArray(ctx context.Context
 	return nestedProperties, nil
 }
 
+// refusedTenants maps a class to the tenant names auto tenant creation refused, each with its reason.
+type refusedTenants map[string]map[string]error
+
+func (r refusedTenants) err(obj *models.Object) error {
+	return r[obj.Class][obj.Tenant]
+}
+
+func (r *refusedTenants) add(class, name string, err error) {
+	if *r == nil {
+		*r = make(refusedTenants)
+	}
+	if (*r)[class] == nil {
+		(*r)[class] = make(map[string]error)
+	}
+	(*r)[class][name] = err
+}
+
+// autoTenants creates the missing tenants objects name, skipping objects for which skip,
+// if set, reports true. A tenant with an invalid name, or one the leader refuses by name,
+// is refused alone, so the caller can fail just the objects naming it.
 func (m *AutoSchemaManager) autoTenants(ctx context.Context,
-	principal *models.Principal, objects []*models.Object, fetchedClasses map[string]versioned.Class,
-) (uint64, int, error) {
+	principal *models.Principal,
+	objects []*models.Object, fetchedClasses map[string]versioned.Class, skip func(i int) bool,
+) (uint64, int, refusedTenants, error) {
 	start := time.Now()
 	defer func() {
 		m.opsDuration.With(prometheus.Labels{
@@ -683,41 +705,61 @@ func (m *AutoSchemaManager) autoTenants(ctx context.Context,
 		}).Observe(time.Since(start).Seconds())
 	}()
 
-	classTenants := make(map[string]map[string]struct{})
-
-	// group by tenants by class
-	for _, obj := range objects {
-		if _, ok := classTenants[obj.Class]; !ok {
-			classTenants[obj.Class] = map[string]struct{}{}
+	// Queue tenants by class in batch order, so of two case variants in one call the first
+	// one wins. Skipped objects' tenants are counted but neither created nor queued.
+	classTenants := make(map[string][]string)
+	queued := make(map[string]map[string]bool)
+	for i, obj := range objects {
+		names := queued[obj.Class]
+		if names == nil {
+			names = map[string]bool{}
+			queued[obj.Class] = names
 		}
-		classTenants[obj.Class][obj.Tenant] = struct{}{}
+		if !names[obj.Tenant] {
+			passed := skip == nil || !skip(i)
+			if passed {
+				classTenants[obj.Class] = append(classTenants[obj.Class], obj.Tenant)
+			}
+			names[obj.Tenant] = passed
+		}
 	}
 
 	totalTenants := 0
+	var refused refusedTenants
 	// skip invalid classes, non-MT classes, no auto tenant creation classes
 	maxSchemaVersion := fetchedClasses[objects[0].Class].Version
-	for className, tenantNames := range classTenants {
+	for className, names := range queued {
 		vclass, exists := fetchedClasses[className]
 		if !exists || // invalid class
 			vclass.Class == nil { // class is nil
 			continue
 		}
-		totalTenants += len(tenantNames)
+		totalTenants += len(names)
 
 		if !schema.MultiTenancyEnabled(vclass.Class) || // non-MT class
 			!vclass.Class.MultiTenancyConfig.AutoTenantCreation { // no auto tenant creation
 			continue
 		}
+		tenantNames := classTenants[className]
 		tenants := make([]*models.Tenant, 0, len(tenantNames))
-		for name := range tenantNames {
+		for _, name := range tenantNames {
+			// An invalid name is refused here, because the handler refuses the whole
+			// request for it without a RefusedTenantsError naming it.
+			if err := schema.ValidateTenantName(name); err != nil {
+				refused.add(className, name, NewErrInvalidUserInput("tenant name: %v", err))
+				continue
+			}
 			tenants = append(tenants, &models.Tenant{Name: name})
 		}
-		addStart := time.Now()
-		autoTenantVersion, err := m.addTenants(ctx, principal, className, tenants)
-		if err != nil {
-			return 0, totalTenants, fmt.Errorf("auto-tenant: add tenants to collection %q: %w", className, err)
+		if len(tenants) == 0 {
+			continue
 		}
-		m.tenantsCount.Add(float64(len(tenants)))
+		addStart := time.Now()
+		autoTenantVersion, added, err := m.addTenantsSkippingRefused(ctx, principal, className, tenants, &refused)
+		if err != nil {
+			return 0, totalTenants, nil, fmt.Errorf("auto-tenant: add tenants to collection %q: %w", className, err)
+		}
+		m.tenantsCount.Add(float64(added))
 		m.opsDuration.With(prometheus.Labels{
 			"operation": "add",
 		}).Observe(time.Since(addStart).Seconds())
@@ -730,7 +772,45 @@ func (m *AutoSchemaManager) autoTenants(ctx context.Context,
 		totalTenants = 1
 	}
 
-	return maxSchemaVersion, totalTenants, nil
+	return maxSchemaVersion, totalTenants, refused, nil
+}
+
+// addTenantsSkippingRefused adds tenants, retrying without the names the leader
+// refuses until it accepts the rest. It returns how many were added.
+func (m *AutoSchemaManager) addTenantsSkippingRefused(ctx context.Context, principal *models.Principal,
+	class string, tenants []*models.Tenant, refused *refusedTenants,
+) (uint64, int, error) {
+	var reasons map[string]string
+	for len(tenants) > 0 {
+		version, err := m.addTenants(ctx, principal, class, tenants)
+		if err == nil {
+			return version, len(tenants), nil
+		}
+		var refusal *schema.RefusedTenantsError
+		if !errors.As(err, &refusal) {
+			return 0, 0, err
+		}
+		if reasons == nil {
+			reasons = make(map[string]string, len(refusal.Refused))
+		}
+		clear(reasons)
+		for _, r := range refusal.Refused {
+			reasons[r.Name] = r.Reason
+		}
+		before := len(tenants)
+		tenants = slices.DeleteFunc(tenants, func(t *models.Tenant) bool {
+			reason, ok := reasons[t.Name]
+			if ok {
+				refused.add(class, t.Name, NewErrInvalidUserInput("%s", reason))
+			}
+			return ok
+		})
+		// The leader names only tenants it was sent. A refusal naming none of them would be retried forever.
+		if len(tenants) == before {
+			return 0, 0, err
+		}
+	}
+	return 0, 0, nil
 }
 
 func (m *AutoSchemaManager) addTenants(ctx context.Context, principal *models.Principal,

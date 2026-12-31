@@ -31,7 +31,8 @@ import (
 	graphqlhelper "github.com/weaviate/weaviate/test/helper/graphql"
 )
 
-// TestAutoSchemaCaseVariants pins that auto-schema and the schema API refuse property names that collide only by letter case or reserved suffix.
+// TestAutoSchemaCaseVariants pins that auto-schema and the schema API refuse property and tenant names that collide
+// only by letter case, and property names that collide by reserved suffix.
 func TestAutoSchemaCaseVariants(t *testing.T) {
 	ctx := context.Background()
 
@@ -204,6 +205,45 @@ func TestAutoSchemaCaseVariants(t *testing.T) {
 		}`, className)
 		res := graphqlhelper.AssertGraphQL(t, helper.RootAuth, query)
 		assert.Len(t, res.Get("Get", className).AsSlice(), 6)
+	})
+
+	t.Run("a tenant differing from an existing one only in case is refused", func(t *testing.T) {
+		className := "CaseVariantTenant"
+		createAutoTenantClass(t, className)
+		defer helper.DeleteClass(t, className)
+		helper.CreateTenants(t, className, []*models.Tenant{{Name: "Alice"}})
+
+		err := helper.CreateTenantsReturnError(t, className, []*models.Tenant{{Name: "alice"}})
+		require.Error(t, err)
+		requireClientError(t, err)
+	})
+
+	t.Run("a batch fails only the objects naming a case-variant tenant", func(t *testing.T) {
+		className := "CaseVariantTenantBatch"
+		createAutoTenantClass(t, className)
+		defer helper.DeleteClass(t, className)
+		helper.CreateTenants(t, className, []*models.Tenant{{Name: "Alice"}})
+
+		resp, err := helper.Client(t).Batch.BatchObjectsCreate(batchParams([]*models.Object{
+			{Class: className, Tenant: "alice", ID: strfmt.UUID("00000000-0000-0000-0000-000000000601")},
+			{Class: className, Tenant: "Bob", ID: strfmt.UUID("00000000-0000-0000-0000-000000000602")},
+		}), nil)
+		require.NoError(t, err)
+		require.Len(t, resp.Payload, 2)
+		require.NotNil(t, resp.Payload[0].Result.Errors, "the case-variant tenant's object was written")
+		require.Nil(t, resp.Payload[1].Result.Errors, "an object of another tenant failed")
+
+		_, err = helper.TenantObject(t, className, "00000000-0000-0000-0000-000000000602", "Bob")
+		require.NoError(t, err)
+	})
+}
+
+func createAutoTenantClass(t *testing.T, className string) {
+	t.Helper()
+	helper.CreateClass(t, &models.Class{
+		Class:              className,
+		Vectorizer:         "none",
+		MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true, AutoTenantCreation: true},
 	})
 }
 

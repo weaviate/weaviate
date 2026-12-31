@@ -81,13 +81,17 @@ func (h *Handler) AddTenants(ctx context.Context,
 			}
 			// Skip the dedup pass when the upper-bound sum already fits.
 			if len(existing)+len(validated) > cap {
-				existingNames := make(map[string]struct{}, len(existing))
+				// Names are counted ignoring case because the leader refuses a case variant
+				// before its cap check, and a 429 here would also fail the names it accepts.
+				counted := make(map[string]struct{}, len(existing)+len(validated))
 				for _, t := range existing {
-					existingNames[t.Name] = struct{}{}
+					counted[clusterSchema.LowerTenantName(t.Name)] = struct{}{}
 				}
 				incoming := 0
 				for _, t := range validated {
-					if _, ok := existingNames[t.Name]; !ok {
+					key := clusterSchema.LowerTenantName(t.Name)
+					if _, ok := counted[key]; !ok {
+						counted[key] = struct{}{}
 						incoming++
 					}
 				}
@@ -114,7 +118,23 @@ func (h *Handler) AddTenants(ctx context.Context,
 		})
 	}
 
-	return h.schemaManager.AddTenants(ctx, class, &request)
+	version, err := h.schemaManager.AddTenants(ctx, class, &request)
+	// A leader refusal answers as invalid user input. It still unwraps to any
+	// RefusedTenantsError, which tells auto-tenant creation which names to skip.
+	if errors.Is(err, clusterSchema.ErrBadRequest) {
+		return 0, userInputError{err: err}
+	}
+	return version, err
+}
+
+// userInputError matches uco.ErrInvalidUserInput and still unwraps to err, so
+// a status forwarded from the leader keeps its code.
+type userInputError struct{ err error }
+
+func (e userInputError) Error() string { return e.err.Error() }
+
+func (e userInputError) Unwrap() []error {
+	return []error{uco.NewErrInvalidUserInput("%v", e.err), e.err}
 }
 
 func validateTenants(tenants []*models.Tenant, allowOverHundred bool) (validated []*models.Tenant, err error) {
@@ -122,26 +142,21 @@ func validateTenants(tenants []*models.Tenant, allowOverHundred bool) (validated
 		err = uco.NewErrInvalidUserInput(ErrMsgMaxAllowedTenants)
 		return validated, err
 	}
-	uniq := make(map[string]*models.Tenant)
+	uniq := make(map[string]struct{}, len(tenants))
+	validated = make([]*models.Tenant, 0, len(tenants))
 	for i, requested := range tenants {
 		if errMsg := schema.ValidateTenantName(requested.Name); errMsg != nil {
 			err = uco.NewErrInvalidUserInput("tenant name at index %d: %s", i, errMsg.Error())
-			return validated, err
+			return nil, err
 		}
-		_, found := uniq[requested.Name]
-		if found {
+		if _, found := uniq[requested.Name]; found {
 			err = uco.NewErrInvalidUserInput("tenant name %s existed multiple times", requested.Name)
-			return validated, err
+			return nil, err
 		}
-		uniq[requested.Name] = requested
+		uniq[requested.Name] = struct{}{}
+		validated = append(validated, requested)
 	}
-	validated = make([]*models.Tenant, len(uniq))
-	i := 0
-	for _, tenant := range uniq {
-		validated[i] = tenant
-		i++
-	}
-	return validated, err
+	return validated, nil
 }
 
 func (h *Handler) validateActivityStatuses(ctx context.Context, tenants []*models.Tenant,

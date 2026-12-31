@@ -218,7 +218,7 @@ func TestProposeBarrier_ReconfirmsAfterWaitingOnALock(t *testing.T) {
 		req   *command.ApplyRequest
 	}{
 		{
-			name: "tenant add waits on the tenant lock", locks: func(st *Store) *evictingKeyRWLocker { return st.tenantAddLocks }, key: class,
+			name: "tenant add waits on the tenant lock", locks: func(st *Store) *evictingKeyRWLocker { return st.tenantAddLocks }, key: classLockKey(class),
 			req: &command.ApplyRequest{Type: command.ApplyRequest_TYPE_ADD_TENANT, Class: class, SubCommand: addT1},
 		},
 		{

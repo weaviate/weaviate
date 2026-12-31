@@ -35,8 +35,33 @@ type (
 		ShardVersion uint64
 		// ShardProcesses map[tenantName-action(FREEZING/UNFREEZING)]map[nodeID]TenantsProcess
 		ShardProcesses map[string]NodeShardProcess
+		// caseKeys counts, per LowerTenantName, the tenants whose name has an upper-case letter.
+		// With Physical it answers a case check without scanning every tenant.
+		caseKeys map[string]int
 	}
 )
+
+// indexTenantCase rebuilds caseKeys from Physical, after Sharding was set or replaced.
+func (m *metaClass) indexTenantCase() {
+	m.caseKeys = nil
+	for name := range m.Sharding.Physical {
+		m.countTenantCase(name, 1)
+	}
+}
+
+// countTenantCase adds delta to the count of name's LowerTenantName, if name has an upper-case letter.
+func (m *metaClass) countTenantCase(name string, delta int) {
+	key := LowerTenantName(name)
+	if key == name {
+		return
+	}
+	if m.caseKeys == nil {
+		m.caseKeys = make(map[string]int)
+	}
+	if m.caseKeys[key] += delta; m.caseKeys[key] <= 0 {
+		delete(m.caseKeys, key)
+	}
+}
 
 func (m *metaClass) ClassInfo() ClassInfo {
 	if m == nil {
@@ -363,6 +388,7 @@ func (m *metaClass) AddTenants(nodeID string, req *command.AddTenantsRequest, re
 			m.Sharding.Physical = make(map[string]sharding.Physical, 128)
 		}
 		m.Sharding.Physical[t.Name] = p
+		m.countTenantCase(t.Name, 1)
 		// TODO-RAFT: Check here why we set =nil if it is "owned by another node"
 		if !slices.Contains(part, nodeID) {
 			req.Tenants[i] = nil // is owned by another node
@@ -390,6 +416,7 @@ func (m *metaClass) DeleteTenants(req *command.DeleteTenantsRequest, v uint64) (
 		}
 		if ok {
 			count[status]++
+			m.countTenantCase(name, -1)
 		}
 	}
 	m.ShardVersion = v
