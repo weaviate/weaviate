@@ -407,13 +407,34 @@ func boolVal(val interface{}) (bool, error) {
 
 func dateVal(val interface{}) (time.Time, error) {
 	if dateStr, ok := val.(string); ok {
-		if date, err := time.Parse(time.RFC3339, dateStr); err == nil {
+		if date, err := time.Parse(time.RFC3339, dateStr); err == nil && hasValidRFC3339TimezoneOffset(dateStr) {
 			return date, nil
 		}
 	}
 
 	errorInvalidDate := "requires a string with a RFC3339 formatted date, but the given value is '%v'"
 	return time.Time{}, fmt.Errorf(errorInvalidDate, val)
+}
+
+func hasValidRFC3339TimezoneOffset(dateStr string) bool {
+	// Inspect only the trailing numeric offset; time.Parse validates the timestamp's clock fields.
+	const offsetLength = len("+00:00")
+	if len(dateStr) < offsetLength {
+		return true // time.Parse will reject an incomplete timestamp.
+	}
+
+	offset := dateStr[len(dateStr)-offsetLength:]
+	if (offset[0] != '+' && offset[0] != '-') || offset[3] != ':' {
+		return true // time.Parse validates the timestamp and offset format.
+	}
+	if (offset[1] < '0' || offset[1] > '9') || (offset[2] < '0' || offset[2] > '9') ||
+		(offset[4] < '0' || offset[4] > '9') || (offset[5] < '0' || offset[5] > '9') {
+		return true // malformed offsets are rejected by time.Parse.
+	}
+
+	hours := int(offset[1]-'0')*10 + int(offset[2]-'0')
+	minutes := int(offset[4]-'0')*10 + int(offset[5]-'0')
+	return hours <= 23 && minutes <= 59
 }
 
 func uuidVal(val interface{}) (uuid.UUID, error) {
