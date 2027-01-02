@@ -23,6 +23,10 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/sirupsen/logrus"
+
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 )
 
 func TestCreateErrorResponseObject(t *testing.T) {
@@ -67,7 +71,7 @@ func TestConfigureTLSEnablesX25519(t *testing.T) {
 	defer listener.Close()
 
 	serverErr := make(chan error, 1)
-	go func() {
+	serverDone := enterrors.GoWrapperWithErrorCh(func() {
 		conn, err := listener.Accept()
 		if err != nil {
 			serverErr <- err
@@ -77,7 +81,7 @@ func TestConfigureTLSEnablesX25519(t *testing.T) {
 		err = tlsConn.Handshake()
 		_ = tlsConn.Close()
 		serverErr <- err
-	}()
+	}, logrus.New())
 
 	client, err := tls.Dial("tcp", listener.Addr().String(), &tls.Config{
 		RootCAs:          roots,
@@ -93,8 +97,19 @@ func TestConfigureTLSEnablesX25519(t *testing.T) {
 	if got := client.ConnectionState().CurveID; got != tls.X25519 {
 		t.Fatalf("negotiated key exchange %v, want %v", got, tls.X25519)
 	}
-	if err := <-serverErr; err != nil {
-		t.Fatalf("server handshake: %v", err)
+	var handshakeErr error
+	select {
+	case handshakeErr = <-serverErr:
+	case err := <-serverDone:
+		if err != nil {
+			t.Fatalf("server goroutine: %v", err)
+		}
+		handshakeErr = <-serverErr
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for the server handshake")
+	}
+	if handshakeErr != nil {
+		t.Fatalf("server handshake: %v", handshakeErr)
 	}
 }
 
